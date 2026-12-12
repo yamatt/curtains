@@ -66,6 +66,7 @@ export default class SnowfallEffect {
 
     if (this.bluetooth.isConnected()) {
       try {
+        await this.bluetooth.enterDrawMode();
         await this.bluetooth.clearPixels();
         this.queueLEDUpdate();
       } catch (error) {
@@ -281,10 +282,12 @@ export default class SnowfallEffect {
       this.bluetooth.setCharacteristic(charUuid);
       stage = "Pixel draw mode setup";
       await this.bluetooth.enterDrawMode();
-      stage = "Display clear";
-      await this.bluetooth.clearPixels();
       this.prevPixels = new Map();
-      if (this.isRunning) this.queueLEDUpdate();
+      if (this.isRunning) {
+        stage = "Display clear";
+        await this.bluetooth.clearPixels();
+        this.queueLEDUpdate();
+      }
       this.showStatus("Connected.", "success");
     } catch (error) {
       this.showStatus(`${stage} failed: ${error.message}`, "error");
