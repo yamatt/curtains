@@ -42,6 +42,8 @@ Then open `http://localhost:8080` in your browser.
 
 6. **Pause Animation**: Click "Pause Animation" to pause the current effect.
 
+The browser app also includes a **Snowfall** page, where white pixels accumulate under gravity and roll down slopes. Adjust the fall speed with the slider; when snow reaches the top, the curtain clears and snowfall restarts.
+
 **Note**: The Web Bluetooth API is supported in Chrome, Edge, and Opera browsers. It requires a secure context (HTTPS or localhost).
 
 ### GitHub Pages Deployment
