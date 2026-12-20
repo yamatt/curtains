@@ -101,8 +101,40 @@
         width: 100%;
         height: auto;
         cursor: crosshair;
+        touch-action: none;
         image-rendering: pixelated;
         image-rendering: crisp-edges;
+      }
+      
+      .input-options {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin: 10px 0;
+        flex-wrap: wrap;
+      }
+      
+      .checkbox-label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        color: #555;
+        cursor: pointer;
+        margin: 0;
+      }
+      
+      .checkbox-label input[type="checkbox"] {
+        width: 22px;
+        height: 22px;
+        margin: 0;
+      }
+      
+      .pointer-info {
+        font-size: 13px;
+        color: #777;
+        font-family: monospace;
       }
       
       .hue-slider-container {
@@ -301,6 +333,13 @@
       <legend>🖌️ Drawing Canvas</legend>
       <div id="canvas-container">
         <canvas id="led-canvas" width="20" height="20"></canvas>
+      </div>
+      <div class="input-options">
+        <label class="checkbox-label" for="stylus-only">
+          <input type="checkbox" id="stylus-only" />
+          Stylus only (ignore finger &amp; palm)
+        </label>
+        <div id="pointer-info" class="pointer-info">Input: waiting for first touch</div>
       </div>
       <div class="button-row">
         <button id="clear-btn">Clear Canvas</button>

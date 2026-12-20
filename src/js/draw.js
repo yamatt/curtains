@@ -6,6 +6,13 @@ export default class DrawingCanvas {
     this.canvas = null;
     this.ctx = null;
     this.isDrawing = false;
+
+    // Pointer input state. One stroke at a time: the first contact wins and any
+    // other (a palm, a second finger) is ignored until it lifts.
+    this.activePointerId = null;
+    this.lastPoint = null;
+    this.isErasing = false;
+    this.stylusOnly = false;
     this.currentColor = { hue: 0, r: 255, g: 0, b: 0 }; // Red by default
     this.currentColorByte = 0x00; // Red
     this.recentColors = []; // Store up to 5 recent colors
@@ -38,6 +45,13 @@ export default class DrawingCanvas {
     // Initialize color display
     this.updateCurrentColorDisplay();
 
+    // Honour the checkbox state the browser restored on reload
+    const stylusOnly = document.getElementById("stylus-only");
+    if (stylusOnly) {
+      this.stylusOnly = stylusOnly.checked;
+    }
+    this.updatePointerInfo(null);
+
     // Start buffer processing
     this.startBufferProcessing();
 
@@ -49,25 +63,32 @@ export default class DrawingCanvas {
     document.getElementById("connect-btn").addEventListener("click", () => this.handleConnect());
     document.getElementById("disconnect-btn").addEventListener("click", () => this.handleDisconnect());
 
-    // Canvas drawing events
-    this.canvas.addEventListener("mousedown", (e) => this.startDrawing(e));
-    this.canvas.addEventListener("mousemove", (e) => this.draw(e));
-    this.canvas.addEventListener("mouseup", () => this.stopDrawing());
-    this.canvas.addEventListener("mouseleave", () => this.stopDrawing());
+    // Canvas drawing events. Pointer events cover mouse, finger and stylus in a
+    // single code path, and are the only ones that tell us which is which.
+    this.canvas.addEventListener("pointerdown", (e) => this.handlePointerDown(e));
+    this.canvas.addEventListener("pointermove", (e) => this.handlePointerMove(e));
+    this.canvas.addEventListener("pointerup", (e) => this.handlePointerUp(e));
+    this.canvas.addEventListener("pointercancel", (e) => this.handlePointerUp(e));
+    // Safety net: if capture is taken away mid-stroke, end the stroke rather
+    // than leave it stuck down.
+    this.canvas.addEventListener("lostpointercapture", (e) => this.handlePointerUp(e));
+    // A barrel-button press or long press raises a context menu that would
+    // interrupt the stroke.
+    this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
-    // Touch events for mobile
-    this.canvas.addEventListener("touchstart", (e) => {
-      e.preventDefault();
-      this.startDrawing(e.touches[0]);
-    });
-    this.canvas.addEventListener("touchmove", (e) => {
-      e.preventDefault();
-      this.draw(e.touches[0]);
-    });
-    this.canvas.addEventListener("touchend", (e) => {
-      e.preventDefault();
-      this.stopDrawing();
-    });
+    // Stylus-only mode
+    const stylusOnly = document.getElementById("stylus-only");
+    if (stylusOnly) {
+      stylusOnly.addEventListener("change", (e) => {
+        this.stylusOnly = e.target.checked;
+        this.showStatus(
+          this.stylusOnly
+            ? "Stylus-only mode: finger and palm contact ignored"
+            : "All input accepted: finger, stylus and mouse",
+          "info"
+        );
+      });
+    }
 
     // Action buttons
     document.getElementById("clear-btn").addEventListener("click", () => this.clearCanvas());
@@ -90,43 +111,198 @@ export default class DrawingCanvas {
     return { x, y };
   }
 
-  startDrawing(event) {
+  isPenPointer(event) {
+    return event.pointerType === "pen" || event.pointerType === "eraser";
+  }
+
+  isEraserPointer(event) {
+    // The pen's eraser end is reported either as its own pointer type or as the
+    // eraser button bit. Treat the barrel button as an eraser too, so the pen
+    // can rub out without a trip to the colour buttons.
+    if (event.pointerType === "eraser") return true;
+    if ((event.buttons & 32) !== 0) return true;
+    if (event.pointerType === "pen" && (event.buttons & 2) !== 0) return true;
+    return false;
+  }
+
+  shouldHandlePointer(event) {
+    if (this.stylusOnly) {
+      return this.isPenPointer(event);
+    }
+    // Ignore secondary mouse buttons so a right-click does not start a stroke.
+    if (event.pointerType === "mouse" && event.button > 0) {
+      return false;
+    }
+    return true;
+  }
+
+  handlePointerDown(event) {
+    if (!this.shouldHandlePointer(event)) return;
+    // A stroke is already in progress: this is a palm or a second finger.
+    if (this.activePointerId !== null) return;
+
+    event.preventDefault();
+
+    this.activePointerId = event.pointerId;
+    this.isErasing = this.isEraserPointer(event);
     this.isDrawing = true;
-    this.draw(event);
+    this.lastPoint = null;
+
+    // Capture keeps the stroke alive when the pen strays off the canvas and
+    // picks it up again when it returns.
+    try {
+      this.canvas.setPointerCapture(event.pointerId);
+    } catch (error) {
+      // Capture is a convenience; drawing still works without it.
+    }
+
+    // Record the colour once per stroke, not once per pixel: rebuilding the
+    // swatch list on every sample is far too slow for a stylus.
+    if (!this.isErasing) {
+      this.addToRecentColors();
+    }
+
+    this.updatePointerInfo(event);
+    this.drawFromEvent(event);
+  }
+
+  handlePointerMove(event) {
+    if (!this.isDrawing || event.pointerId !== this.activePointerId) return;
+
+    event.preventDefault();
+
+    // The eraser end can be engaged part-way through a stroke.
+    this.isErasing = this.isEraserPointer(event);
+
+    // A stylus samples faster than the screen refreshes, so Chrome batches the
+    // intermediate positions into this one event. Replaying them is what keeps
+    // a quick stroke a line rather than a dotted trail.
+    const samples = typeof event.getCoalescedEvents === "function"
+      ? event.getCoalescedEvents()
+      : [];
+
+    if (samples.length > 0) {
+      for (const sample of samples) {
+        this.drawFromEvent(sample);
+      }
+    } else {
+      this.drawFromEvent(event);
+    }
+
+    this.updatePointerInfo(event);
+  }
+
+  handlePointerUp(event) {
+    if (event.pointerId !== this.activePointerId) return;
+
+    try {
+      if (this.canvas.hasPointerCapture(event.pointerId)) {
+        this.canvas.releasePointerCapture(event.pointerId);
+      }
+    } catch (error) {
+      // Already released.
+    }
+
+    this.activePointerId = null;
+    this.isErasing = false;
+    this.stopDrawing();
   }
 
   stopDrawing() {
     this.isDrawing = false;
+    this.lastPoint = null;
   }
 
-  draw(event) {
+  drawFromEvent(event) {
     if (!this.isDrawing) return;
 
     const { x, y } = this.getCanvasCoordinates(event);
 
-    if (x >= 0 && x < 20 && y >= 0 && y < 20) {
-      this.setPixelColor(x, y);
+    if (this.lastPoint) {
+      this.drawLine(this.lastPoint.x, this.lastPoint.y, x, y);
+    } else {
+      this.paintPixel(x, y);
+    }
+
+    this.lastPoint = { x, y };
+  }
+
+  drawLine(x0, y0, x1, y1) {
+    // Bresenham, so that pixels between two samples are filled in.
+    const dx = Math.abs(x1 - x0);
+    const dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+
+    let err = dx + dy;
+    let x = x0;
+    let y = y0;
+
+    // The start point was painted by the previous sample, so step first and
+    // paint after.
+    while (x !== x1 || y !== y1) {
+      const e2 = 2 * err;
+      if (e2 >= dy) {
+        err += dy;
+        x += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        y += sy;
+      }
+      this.paintPixel(x, y);
     }
   }
 
-  setPixelColor(x, y) {
+  paintPixel(x, y) {
+    if (x < 0 || x >= 20 || y < 0 || y >= 20) return;
+
+    const colorByte = this.isErasing ? Bluetooth.PixelColors.OFF : this.currentColorByte;
+
     // Update local pixel array (column-major order for LED matrix)
     const index = x * 20 + y;
-    this.pixels[index] = this.currentColorByte;
+
+    // Nothing to do if the pixel is already this colour. Worth checking: the
+    // link carries roughly 20 pixels a second, so re-sending a pixel the stylus
+    // has passed over twice costs a slot a new pixel could have used.
+    if (this.pixels[index] === colorByte) return;
+
+    this.pixels[index] = colorByte;
 
     // Draw on canvas
-    this.ctx.fillStyle = this.isBlackMode ? "#000000" :
-                         this.isWhiteMode ? "#FFFFFF" :
-                         `hsl(${this.currentColor.hue}, 100%, 50%)`;
+    this.ctx.fillStyle = this.isErasing ? "#000000" : this.getCurrentFillStyle();
     this.ctx.fillRect(x, y, 1, 1);
 
     // Add to buffer if connected
     if (this.bluetooth.isConnected()) {
-      this.addToBuffer(x, y, this.currentColorByte);
+      this.addToBuffer(x, y, colorByte);
+    }
+  }
+
+  getCurrentFillStyle() {
+    if (this.isBlackMode) return "#000000";
+    if (this.isWhiteMode) return "#FFFFFF";
+    return `hsl(${this.currentColor.hue}, 100%, 50%)`;
+  }
+
+  updatePointerInfo(event) {
+    const info = document.getElementById("pointer-info");
+    if (!info) return;
+
+    if (!event) {
+      info.textContent = "Input: waiting for first touch";
+      return;
     }
 
-    // Add to recent colors
-    this.addToRecentColors();
+    const parts = [event.pointerType || "unknown"];
+    if (typeof event.pressure === "number" && event.pressure > 0) {
+      parts.push(`pressure ${event.pressure.toFixed(2)}`);
+    }
+    if (this.isErasing) {
+      parts.push("erasing");
+    }
+
+    info.textContent = `Input: ${parts.join(" \u00b7 ")}`;
   }
 
   addToBuffer(x, y, colorByte) {
