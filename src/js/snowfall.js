@@ -2,7 +2,10 @@ import Bluetooth from "./ble.js";
 
 const GRID_W = 20;
 const GRID_H = 20;
-const MAX_FLAKES = 3;
+// The effect tops itself up to this many falling flakes. Flakes you place by
+// hand count towards it, so once there are this many in the air the effect
+// stops adding its own until some have landed.
+const MAX_FLAKES = 5;
 const SPAWN_DELAY_TICKS = 3;
 
 export default class SnowfallEffect {
@@ -33,13 +36,63 @@ export default class SnowfallEffect {
       () => this.start());
     document.getElementById("stop-btn").addEventListener("click",
       () => this.stop());
+    // Place a single flake per press. Only pointerdown is handled, with no
+    // move handler at all, so dragging a finger across the preview cannot
+    // paint a trail of flakes and flood the BLE link.
+    this.canvas.addEventListener("pointerdown", (event) => this.handlePlacement(event));
+    this.canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
     document.getElementById("speed").addEventListener("input", (event) => {
       document.getElementById("speed-value").textContent = `${event.target.value} ms`;
       if (this.isRunning) this.startTimer();
     });
 
     this.drawPreview();
+    this.updateFlakeCount();
     this.showStatus("Connect to your curtain device, then tap Start.", "info");
+  }
+
+  handlePlacement(event) {
+    // Ignore secondary mouse buttons; a pen or finger always places.
+    if (event.pointerType === "mouse" && event.button > 0) return;
+    event.preventDefault();
+
+    if (!this.isRunning) {
+      this.showStatus("Tap Start before placing snowflakes.", "info");
+      return;
+    }
+
+    const rect = this.canvas.getBoundingClientRect();
+    const x = Math.floor(((event.clientX - rect.left) / rect.width) * GRID_W);
+    const y = Math.floor(((event.clientY - rect.top) / rect.height) * GRID_H);
+
+    this.placeFlake(x, y);
+  }
+
+  placeFlake(x, y) {
+    if (x < 0 || x >= GRID_W || y < 0 || y >= GRID_H) return;
+
+    // Two flakes in one cell would share a key in the occupancy set and move as
+    // one, so a press on something already lit does nothing.
+    const key = this.key(x, y);
+    if (this.settled.has(key)) return;
+    if (this.flakes.some(flake => flake.x === x && flake.y === y)) return;
+
+    this.flakes.push({ x, y });
+
+    // Show it straight away rather than waiting for the next tick. That is one
+    // pixel on the wire per press.
+    this.drawPreview();
+    this.updateFlakeCount();
+    if (this.bluetooth.isConnected()) this.queueLEDUpdate();
+  }
+
+  updateFlakeCount() {
+    const element = document.getElementById("flake-count");
+    if (!element) return;
+    const falling = this.flakes.length;
+    const topped = falling >= MAX_FLAKES ? " (effect paused)" : "";
+    element.textContent = `${falling} falling${topped}`;
   }
 
   startTimer() {
@@ -60,6 +113,7 @@ export default class SnowfallEffect {
     this.spawnFlakes();
     this.spawnCountdown = SPAWN_DELAY_TICKS;
     this.drawPreview();
+    this.updateFlakeCount();
 
     document.getElementById("start-btn").disabled = true;
     document.getElementById("stop-btn").disabled = false;
@@ -92,7 +146,8 @@ export default class SnowfallEffect {
     document.getElementById("start-btn").disabled = false;
     document.getElementById("stop-btn").disabled = true;
     this.pixelQueue = [];
-    this.showStatus("Snowfall stopped.", "info");
+    this.updateFlakeCount();
+    this.showStatus("Snowfall stopped. Tap Start to place flakes.", "info");
   }
 
   tick() {
@@ -112,6 +167,7 @@ export default class SnowfallEffect {
     }
 
     this.drawPreview();
+    this.updateFlakeCount();
     if (this.bluetooth.isConnected()) this.queueLEDUpdate();
   }
 
@@ -167,10 +223,12 @@ export default class SnowfallEffect {
   }
 
   spawnFlakes() {
-    const count = Math.min(
-      1 + Math.floor(Math.random() * MAX_FLAKES),
-      MAX_FLAKES - this.flakes.length
-    );
+    // Hand-placed flakes can push the count past the limit; add nothing until
+    // it comes back down.
+    const room = MAX_FLAKES - this.flakes.length;
+    if (room <= 0) return;
+
+    const count = Math.min(1 + Math.floor(Math.random() * MAX_FLAKES), room);
     const occupied = new Set(this.settled);
     for (const flake of this.flakes) occupied.add(this.key(flake.x, flake.y));
 

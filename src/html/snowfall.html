@@ -142,6 +142,22 @@
         height: 100%;
         image-rendering: pixelated;
         image-rendering: crisp-edges;
+        cursor: pointer;
+        touch-action: none;
+      }
+      
+      .preview-hint {
+        display: flex;
+        justify-content: space-between;
+        max-width: 320px;
+        margin: 0 auto 8px;
+        font-size: 13px;
+        color: #aaa;
+      }
+      
+      #flake-count {
+        font-family: monospace;
+        color: #888;
       }
 
       .speed-label {
@@ -171,6 +187,11 @@
 
     <div id="preview-container">
       <canvas id="preview-canvas" width="20" height="20"></canvas>
+    </div>
+
+    <div class="preview-hint">
+      <span>Tap the grid to drop a flake</span>
+      <span id="flake-count">0 falling</span>
     </div>
 
     <fieldset>
