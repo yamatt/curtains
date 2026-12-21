@@ -12,6 +12,17 @@ const MATRIX_TRAIL_COLORS = [
   0x20,                         // yellow (almost gone)
 ];
 
+// 5x5 downward-pointing arrow (1 = lit)
+const ARROW_SHAPE = [
+  [0, 0, 1, 0, 0],
+  [0, 0, 1, 0, 0],
+  [1, 0, 1, 0, 1],
+  [0, 1, 1, 1, 0],
+  [0, 0, 1, 0, 0],
+];
+const ARROW_SIZE = ARROW_SHAPE.length;
+const ARROW_X = Math.floor((GRID_W - ARROW_SIZE) / 2);
+
 export default class AnimationsPage {
   constructor() {
     this.bluetooth = new Bluetooth();
@@ -19,7 +30,7 @@ export default class AnimationsPage {
     this.isRunning = false;
     this.animationLoopId = null;
     this.tickCount = 0;
-    this.currentAnimation = null; // 'emergency' | 'rainbow' | 'matrix' | 'fire'
+    this.currentAnimation = null; // 'emergency' | 'rainbow' | 'matrix' | 'fire' | 'arrow'
 
     // Canvas preview
     this.canvas = null;
@@ -43,6 +54,9 @@ export default class AnimationsPage {
     // Fire state
     this.fireMode = "normal"; // 'normal' | 'blue'
     this.fireHeights = new Array(GRID_W).fill(15); // rows from top that are lit per column
+
+    // Arrow state: row of the arrow's top edge
+    this.arrowY = 0;
   }
 
   init() {
@@ -63,6 +77,8 @@ export default class AnimationsPage {
       () => this.selectAnimation("rainbow"));
     document.getElementById("btn-matrix").addEventListener("click",
       () => this.selectAnimation("matrix"));
+    document.getElementById("btn-arrow").addEventListener("click",
+      () => this.selectAnimation("arrow"));
     document.getElementById("btn-fire-normal").addEventListener("click", () => {
       this.fireMode = "normal";
       this.selectAnimation("fire");
@@ -108,12 +124,17 @@ export default class AnimationsPage {
     this.fireHeights = new Array(GRID_W).fill(0).map(
       () => 10 + Math.floor(Math.random() * 8)
     );
+    this.arrowY = 0;
 
     document.getElementById("stop-btn").disabled = false;
 
-    const interval =
-      this.currentAnimation === "emergency" ||
-      this.currentAnimation === "rainbow" ? 500 : 100;
+    let interval = 100;
+    if (this.currentAnimation === "emergency" ||
+        this.currentAnimation === "rainbow") {
+      interval = 500;
+    } else if (this.currentAnimation === "arrow") {
+      interval = 200;
+    }
     this.animationLoopId = setInterval(() => this.tick(), interval);
 
     this.showStatus(`Running: ${this.getAnimationLabel()}`, "success");
@@ -125,6 +146,7 @@ export default class AnimationsPage {
       case "emergency": return "Emergency 🚨";
       case "rainbow":   return "Rainbow 🌈";
       case "matrix":    return "Matrix 💻";
+      case "arrow":     return "Arrow ⬇️";
       case "fire":
         return this.fireMode === "normal" ? "Fire 🔥" : "Blue Fire 🔵";
       default: return this.currentAnimation;
@@ -150,6 +172,7 @@ export default class AnimationsPage {
       case "rainbow":   this.tickRainbow();   break;
       case "matrix":    this.tickMatrix();    break;
       case "fire":      this.tickFire();      break;
+      case "arrow":     this.tickArrow();     break;
     }
 
     this.drawPreview();
@@ -229,6 +252,16 @@ export default class AnimationsPage {
     }
   }
 
+  // ─── Arrow ────────────────────────────────────────────────────────────────
+
+  tickArrow() {
+    // Move down one row; once the arrow reaches the bottom, restart at the top
+    this.arrowY++;
+    if (this.arrowY > GRID_H - ARROW_SIZE) {
+      this.arrowY = 0;
+    }
+  }
+
   // ─── Pixel maps ───────────────────────────────────────────────────────────
 
   getAnimationPixels() {
@@ -237,6 +270,7 @@ export default class AnimationsPage {
       case "rainbow":   return this.getRainbowPixels();
       case "matrix":    return this.getMatrixPixels();
       case "fire":      return this.getFirePixels();
+      case "arrow":     return this.getArrowPixels();
       default:          return new Map();
     }
   }
@@ -301,6 +335,19 @@ export default class AnimationsPage {
         // y=0 is the top (hottest); y=flameH-1 is the tip (coolest)
         const heat = 1 - y / flameH;
         pixels.set(`${x},${y}`, this.getFireColorByte(heat));
+      }
+    }
+    return pixels;
+  }
+
+  getArrowPixels() {
+    const pixels = new Map();
+    for (let row = 0; row < ARROW_SIZE; row++) {
+      for (let col = 0; col < ARROW_SIZE; col++) {
+        if (ARROW_SHAPE[row][col]) {
+          pixels.set(`${ARROW_X + col},${this.arrowY + row}`,
+            Bluetooth.PixelColors.WHITE);
+        }
       }
     }
     return pixels;
