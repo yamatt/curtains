@@ -23,6 +23,21 @@ const ARROW_SHAPE = [
 const ARROW_SIZE = ARROW_SHAPE.length;
 const ARROW_X = Math.floor((GRID_W - ARROW_SIZE) / 2);
 
+// Fire tuning. Each BLE pixel write is slow, so the fire is designed so that
+// every tick changes at most FIRE_MAX_CHANGES_PER_TICK pixels: a few columns
+// grow or shrink by one row, and colours are fixed per row so the rest of the
+// column never needs re-sending.
+const FIRE_MAX_CHANGES_PER_TICK = 3;
+const FIRE_MIN_HEIGHT = 5;
+const FIRE_MAX_HEIGHT = GRID_H - 3;
+// Colour bands by row from the top (the base of the flame): [lastRow, heat]
+const FIRE_BANDS = [
+  [1, 1.0],   // rows 0-1   hottest
+  [4, 0.75],  // rows 2-4
+  [9, 0.5],   // rows 5-9
+  [Infinity, 0.0], // rows 10+  coolest tips
+];
+
 export default class AnimationsPage {
   constructor() {
     this.bluetooth = new Bluetooth();
@@ -53,7 +68,8 @@ export default class AnimationsPage {
 
     // Fire state
     this.fireMode = "normal"; // 'normal' | 'blue'
-    this.fireHeights = new Array(GRID_W).fill(15); // rows from top that are lit per column
+    this.fireHeights = new Array(GRID_W).fill(0); // rows from top that are lit per column
+    this.fireTargets = new Array(GRID_W).fill(0); // height each column is heading towards
 
     // Arrow state: row of the arrow's top edge
     this.arrowY = 0;
@@ -121,9 +137,9 @@ export default class AnimationsPage {
     this.rainbowFlashRow = 0;
     this.rainbowFlashPhase = 0;
     this.matrixDrops = [];
-    this.fireHeights = new Array(GRID_W).fill(0).map(
-      () => 10 + Math.floor(Math.random() * 8)
-    );
+    // Fire starts empty and grows down from the top a few pixels per tick
+    this.fireHeights = new Array(GRID_W).fill(0);
+    this.fireTargets = new Array(GRID_W).fill(0).map(() => this.randomFireHeight());
     this.arrowY = 0;
 
     document.getElementById("stop-btn").disabled = false;
@@ -244,11 +260,33 @@ export default class AnimationsPage {
 
   // ─── Fire ─────────────────────────────────────────────────────────────────
 
+  randomFireHeight() {
+    return FIRE_MIN_HEIGHT +
+      Math.floor(Math.random() * (FIRE_MAX_HEIGHT - FIRE_MIN_HEIGHT + 1));
+  }
+
   tickFire() {
-    for (let x = 0; x < GRID_W; x++) {
-      // Random-walk the flame height of each column
-      this.fireHeights[x] += Math.floor(Math.random() * 5) - 2;
-      this.fireHeights[x] = Math.max(5, Math.min(GRID_H - 1, this.fireHeights[x]));
+    // Only touch a handful of columns per tick, and move each by one row.
+    // Because colours are fixed per row, one row of movement = one pixel write.
+    let changes = 0;
+    let attempts = 0;
+    while (changes < FIRE_MAX_CHANGES_PER_TICK && attempts < GRID_W) {
+      attempts++;
+      const x = Math.floor(Math.random() * GRID_W);
+      const h = this.fireHeights[x];
+      const target = this.fireTargets[x];
+
+      if (h === target) {
+        // Reached its target: pick a new one nearby so the flame flickers
+        // rather than jumping around
+        const next = target + Math.floor(Math.random() * 7) - 3;
+        this.fireTargets[x] = Math.max(FIRE_MIN_HEIGHT,
+          Math.min(FIRE_MAX_HEIGHT, next));
+        continue;
+      }
+
+      this.fireHeights[x] += h < target ? 1 : -1;
+      changes++;
     }
   }
 
@@ -332,9 +370,9 @@ export default class AnimationsPage {
     for (let x = 0; x < GRID_W; x++) {
       const flameH = this.fireHeights[x];
       for (let y = 0; y < flameH; y++) {
-        // y=0 is the top (hottest); y=flameH-1 is the tip (coolest)
-        const heat = 1 - y / flameH;
-        pixels.set(`${x},${y}`, this.getFireColorByte(heat));
+        // y=0 is the top (hottest). Colour depends only on the row, so a
+        // column changing height doesn't recolour the pixels above its tip.
+        pixels.set(`${x},${y}`, this.getFireColorByte(this.getFireRowHeat(y)));
       }
     }
     return pixels;
@@ -351,6 +389,13 @@ export default class AnimationsPage {
       }
     }
     return pixels;
+  }
+
+  getFireRowHeat(y) {
+    for (const [lastRow, heat] of FIRE_BANDS) {
+      if (y <= lastRow) return heat;
+    }
+    return 0;
   }
 
   getFireColorByte(heat) {
