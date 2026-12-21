@@ -5,6 +5,9 @@ const GRID_H = 20;
 
 // Cyan colour byte for blue fire: device hue 90 → (90/180)*360 = 180° CSS hue
 const BLUE_FIRE_CYAN = 0x5A;
+// Warm yellow for fire: device hue 14 → 28° CSS hue. The stock YELLOW (0x20)
+// looks green on the curtains.
+const FIRE_YELLOW = 0x0E;
 const MATRIX_TRAIL_COLORS = [
   Bluetooth.PixelColors.WHITE,  // head – bright flash
   Bluetooth.PixelColors.GREEN,  // bright green
@@ -46,6 +49,7 @@ export default class AnimationsPage {
     this.animationLoopId = null;
     this.tickCount = 0;
     this.currentAnimation = null; // 'emergency' | 'rainbow' | 'matrix' | 'fire' | 'arrow'
+    this.selectId = 0;
 
     // Canvas preview
     this.canvas = null;
@@ -111,15 +115,28 @@ export default class AnimationsPage {
   async selectAnimation(name) {
     this.stopAnimation();
     this.currentAnimation = name;
+    // Guards against a second click arriving while this one is still clearing
+    const selectId = ++this.selectId;
 
-    // Non-emergency animations use pixel draw mode
-    if (name !== "emergency" && this.bluetooth.isConnected()) {
-      try {
-        await this.bluetooth.enterDrawMode();
-        await this.bluetooth.clearPixels();
-      } catch (err) {
-        this.showStatus(`BLE setup error: ${err.message}`, "error");
+    if (this.bluetooth.isConnected()) {
+      // Let any pixel write that is already in flight finish first, otherwise
+      // the clear can collide with it and the old animation is left on screen
+      while (this.isWriting) {
+        await new Promise(resolve => setTimeout(resolve, 20));
       }
+      if (selectId !== this.selectId) return;
+
+      // Non-emergency animations use pixel draw mode; always wipe the
+      // display so the previous animation doesn't show through
+      if (name !== "emergency") {
+        try {
+          await this.bluetooth.enterDrawMode();
+          await this.bluetooth.clearPixels();
+        } catch (err) {
+          this.showStatus(`BLE setup error: ${err.message}`, "error");
+        }
+      }
+      if (selectId !== this.selectId) return;
     }
 
     this.startAnimation();
@@ -401,7 +418,7 @@ export default class AnimationsPage {
   getFireColorByte(heat) {
     if (this.fireMode === "normal") {
       if (heat > 0.85) return Bluetooth.PixelColors.WHITE;
-      if (heat > 0.65) return Bluetooth.PixelColors.YELLOW;
+      if (heat > 0.65) return FIRE_YELLOW;
       if (heat > 0.35) return Bluetooth.PixelColors.ORANGE;
       return Bluetooth.PixelColors.RED;
     } else {
