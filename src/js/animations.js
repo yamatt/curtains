@@ -50,6 +50,9 @@ export default class AnimationsPage {
     this.tickCount = 0;
     this.currentAnimation = null; // 'emergency' | 'rainbow' | 'matrix' | 'fire' | 'arrow'
     this.selectId = 0;
+    // Whether the device is in pixel draw mode (Emergency's solid colour
+    // command takes it out of draw mode)
+    this.inDrawMode = false;
 
     // Canvas preview
     this.canvas = null;
@@ -126,11 +129,15 @@ export default class AnimationsPage {
       }
       if (selectId !== this.selectId) return;
 
-      // Non-emergency animations use pixel draw mode; always wipe the
-      // display so the previous animation doesn't show through
+      // Non-emergency animations use pixel draw mode. Like the drawing page,
+      // only enter draw mode when not already in it, then send the single
+      // full-clear command so the previous animation doesn't show through.
       if (name !== "emergency") {
         try {
-          await this.bluetooth.enterDrawMode();
+          if (!this.inDrawMode) {
+            await this.bluetooth.enterDrawMode();
+            this.inDrawMode = true;
+          }
           await this.bluetooth.clearPixels();
         } catch (err) {
           this.showStatus(`BLE setup error: ${err.message}`, "error");
@@ -225,6 +232,7 @@ export default class AnimationsPage {
     this.emergencyPhase = !this.emergencyPhase;
 
     if (!this.bluetooth.isConnected()) return;
+    this.inDrawMode = false;
 
     // setSolidColor(hue 0-360, saturation 0-1000, brightness 0-1000)
     const promise = this.emergencyPhase
@@ -529,6 +537,7 @@ export default class AnimationsPage {
       await this.bluetooth.connect(deviceName || "");
       this.bluetooth.setCharacteristic(charUuid);
       await this.bluetooth.enterDrawMode();
+      this.inDrawMode = true;
       this.showStatus("Connected! Select an animation to start.", "success");
     } catch (err) {
       this.showStatus(`Connection failed: ${err.message}`, "error");
@@ -538,6 +547,7 @@ export default class AnimationsPage {
   async handleDisconnect() {
     this.stopAnimation();
     this.bluetooth.disconnect();
+    this.inDrawMode = false;
     this.prevPixels = new Map();
     this.pixelQueue = [];
     this.showStatus("Disconnected.", "info");
