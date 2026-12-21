@@ -27,7 +27,7 @@ const ARROW_X = Math.floor((GRID_W - ARROW_SIZE) / 2);
 // every tick changes at most FIRE_MAX_CHANGES_PER_TICK pixels: a few columns
 // grow or shrink by one row, and colours are fixed per row so the rest of the
 // column never needs re-sending.
-const FIRE_MAX_CHANGES_PER_TICK = 3;
+const FIRE_MAX_CHANGES_PER_TICK = 5;
 const FIRE_MIN_HEIGHT = 5;
 const FIRE_MAX_HEIGHT = GRID_H - 3;
 // Colour bands by row from the top (the base of the flame): [lastRow, heat]
