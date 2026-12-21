@@ -346,7 +346,7 @@ export default class AnimationsPage {
       for (let col = 0; col < ARROW_SIZE; col++) {
         if (ARROW_SHAPE[row][col]) {
           pixels.set(`${ARROW_X + col},${this.arrowY + row}`,
-            Bluetooth.PixelColors.WHITE);
+            Bluetooth.PixelColors.RED);
         }
       }
     }
