@@ -41,6 +41,17 @@ const FIRE_BANDS = [
   [Infinity, 0.0], // rows 10+  coolest tips
 ];
 
+// Firework: launched from the bottom centre, bursts into straight lines
+const FIREWORK_START_X = Math.floor(GRID_W / 2);
+const FIREWORK_START_Y = GRID_H - 1;
+const FIREWORK_HOLD_TICKS = 8; // how long the finished burst stays lit
+// Burst lines: [dx, dy, length]. Diagonals are shorter so the burst looks round.
+const FIREWORK_RAYS = [
+  [0, -1, 5], [1, 0, 5], [0, 1, 5], [-1, 0, 5],
+  [1, -1, 4], [1, 1, 4], [-1, 1, 4], [-1, -1, 4],
+];
+const FIREWORK_RADIUS = Math.max(...FIREWORK_RAYS.map(ray => ray[2]));
+
 export default class AnimationsPage {
   constructor() {
     this.bluetooth = new Bluetooth();
@@ -48,7 +59,7 @@ export default class AnimationsPage {
     this.isRunning = false;
     this.animationLoopId = null;
     this.tickCount = 0;
-    this.currentAnimation = null; // 'emergency' | 'rainbow' | 'matrix' | 'fire' | 'arrow'
+    this.currentAnimation = null; // 'emergency' | 'rainbow' | 'matrix' | 'fire' | 'arrow' | 'firework'
     this.selectId = 0;
     // Whether the device is in pixel draw mode (Emergency's solid colour
     // command takes it out of draw mode)
@@ -80,6 +91,9 @@ export default class AnimationsPage {
 
     // Arrow state: row of the arrow's top edge
     this.arrowY = 0;
+
+    // Firework state
+    this.firework = null; // {x, y, colorByte, step}
   }
 
   init() {
@@ -102,6 +116,8 @@ export default class AnimationsPage {
       () => this.selectAnimation("matrix"));
     document.getElementById("btn-arrow").addEventListener("click",
       () => this.selectAnimation("arrow"));
+    document.getElementById("btn-firework").addEventListener("click",
+      () => this.selectAnimation("firework"));
     document.getElementById("btn-fire-normal").addEventListener("click", () => {
       this.fireMode = "normal";
       this.selectAnimation("fire");
@@ -165,6 +181,7 @@ export default class AnimationsPage {
     this.fireHeights = new Array(GRID_W).fill(0);
     this.fireTargets = new Array(GRID_W).fill(0).map(() => this.randomFireHeight());
     this.arrowY = 0;
+    this.firework = this.newFirework();
 
     document.getElementById("stop-btn").disabled = false;
 
@@ -187,6 +204,7 @@ export default class AnimationsPage {
       case "rainbow":   return "Rainbow 🌈";
       case "matrix":    return "Matrix 💻";
       case "arrow":     return "Arrow ⬇️";
+      case "firework":  return "Firework 🎆";
       case "fire":
         return this.fireMode === "normal" ? "Fire 🔥" : "Blue Fire 🔵";
       default: return this.currentAnimation;
@@ -213,6 +231,7 @@ export default class AnimationsPage {
       case "matrix":    this.tickMatrix();    break;
       case "fire":      this.tickFire();      break;
       case "arrow":     this.tickArrow();     break;
+      case "firework":  this.tickFirework();  break;
     }
 
     this.drawPreview();
@@ -325,6 +344,34 @@ export default class AnimationsPage {
     }
   }
 
+  // ─── Firework ─────────────────────────────────────────────────────────────
+
+  newFirework() {
+    return {
+      // Burst point: any pixel in the top half
+      x: Math.floor(Math.random() * GRID_W),
+      y: Math.floor(Math.random() * (GRID_H / 2)),
+      colorByte: Math.floor(Math.random() * 180), // device hue range is 0-179
+      step: -1, // not launched yet; the first tick lights the bottom pixel
+    };
+  }
+
+  tickFirework() {
+    // Wait for the curtain to catch up, so the burst is never cut short
+    if (this.bluetooth.isConnected() && this.pixelQueue.length > 0) return;
+
+    const fw = this.firework;
+    fw.step++;
+
+    const riseSteps = FIREWORK_START_Y - fw.y;
+    if (fw.step > riseSteps + FIREWORK_RADIUS + FIREWORK_HOLD_TICKS) {
+      this.firework = this.newFirework();
+      // One full-clear command is much faster than turning each pixel off
+      this.pixelQueue = [{ clear: true }];
+      this.prevPixels = new Map();
+    }
+  }
+
   // ─── Pixel maps ───────────────────────────────────────────────────────────
 
   getAnimationPixels() {
@@ -334,6 +381,7 @@ export default class AnimationsPage {
       case "matrix":    return this.getMatrixPixels();
       case "fire":      return this.getFirePixels();
       case "arrow":     return this.getArrowPixels();
+      case "firework":  return this.getFireworkPixels();
       default:          return new Map();
     }
   }
@@ -411,6 +459,37 @@ export default class AnimationsPage {
           pixels.set(`${ARROW_X + col},${this.arrowY + row}`,
             Bluetooth.PixelColors.RED);
         }
+      }
+    }
+    return pixels;
+  }
+
+  getFireworkPixels() {
+    const pixels = new Map();
+    const { x, y, colorByte, step } = this.firework;
+    if (step < 0) return pixels;
+
+    const riseSteps = FIREWORK_START_Y - y;
+    if (step <= riseSteps) {
+      // Rising: a white dot moving in a straight line, one row per step
+      const dotX = Math.round(
+        FIREWORK_START_X + (x - FIREWORK_START_X) * (step / riseSteps));
+      pixels.set(`${dotX},${FIREWORK_START_Y - step}`,
+        Bluetooth.PixelColors.WHITE);
+      return pixels;
+    }
+
+    // Burst: each line grows outwards by one pixel per step
+    pixels.set(`${x},${y}`, colorByte);
+    const radius = step - riseSteps;
+    for (let r = 1; r <= radius; r++) {
+      for (const [dx, dy, length] of FIREWORK_RAYS) {
+        const px = x + dx * r;
+        const py = y + dy * r;
+        if (r > length || px < 0 || px >= GRID_W || py < 0 || py >= GRID_H) {
+          continue;
+        }
+        pixels.set(`${px},${py}`, colorByte);
       }
     }
     return pixels;
@@ -512,7 +591,11 @@ export default class AnimationsPage {
     while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
       const update = this.pixelQueue.shift();
       try {
-        await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
+        if (update.clear) {
+          await this.bluetooth.clearPixels();
+        } else {
+          await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
+        }
       } catch (err) {
         this.showStatus(`BLE write error: ${err.message}`, "error");
         break;
