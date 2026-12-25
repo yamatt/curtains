@@ -140,6 +140,25 @@ red top left: AAD1030000007E
 blue top right: AAD103017C7873
 green bottom right: AAD103018F3C4A
 
+#### Updating many pixels at once
+
+`DA` updates up to 79 pixels per packet, and works for live updates as well as
+image uploads. The payload is `01`, then index (2 bytes) and colour (1 byte) for
+each pixel. `D1` has only been seen carrying one pixel.
+
+Measured with an Android phone using Chrome:
+
+- The curtains draw `DA` packets without needing a finish command.
+- They do not reply to `DA`. They do reply to `D0` commands, with `AAD0007A`.
+  Sending the drawing mode command (`AAD00400646400`) every few packets
+  therefore shows how far they have got, and doesn't visibly disturb the
+  picture.
+- `AA040400000000B2` arrives now and then whatever is sent.
+- A write with response takes about 270 ms, so waiting for each one allows
+  3.7 fps. Markers every 4 packets gave a steady 15 fps.
+- `writeValue` in Chrome only waits for the phone to queue the packet. Sending
+  faster than the link builds up a backlog of several seconds.
+
 #### Custom Image upload
 
 0xAADAEE010000FF0001FF0002FF0003FF0004FF0005FF0006FF0007FF0008FF0009FF000AFF000BFF000CFF000DFF000EFF000FFF0010FF0011FF0012FF0013FF0014FF0015FF0016FF0017FF0018FF0019FF001AFF001BFF001CFF001DFF001EFF001FFF0020FF0021FF0022FF0023FF0024FF0025FF0026FF0027FF0028FF0029FF002AFF002BFF002CFF002DFF002EFF002FFF0030FF0031FF0032FF0033FF0034FF0035FF0036FF0037FF0038FF0039FF003AFF003BFF003CFF003DFF003EFF003FFF0040FF0041FF0042FF0043FF0044FF0045FF0046FF0047FF0048FF0049FF004AFF004BFF004CFF004DFF004EFF2D
