@@ -155,6 +155,12 @@
         color: #aaa;
       }
       
+      #write-stats {
+        font-family: monospace;
+        color: #888;
+        white-space: pre-line;
+      }
+
       #flake-count {
         font-family: monospace;
         color: #888;
@@ -202,11 +208,12 @@
         <span id="speed-value">250 ms</span>
         <span>Slow</span>
       </div>
-      <input type="range" id="speed" min="80" max="800" step="10" value="250" />
+      <input type="range" id="speed" min="20" max="800" step="10" value="250" />
       <div class="button-row">
         <button id="start-btn">▶ Start</button>
         <button id="stop-btn" disabled>⏹ Stop</button>
       </div>
+      <div id="write-stats">Frame rate appears here once connected and started.</div>
     </fieldset>
   </body>
 </html>

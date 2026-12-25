@@ -180,6 +180,14 @@ export default class Bluetooth {
   }
 
   /**
+   * Whether the device confirms each write. If not, a finished write only
+   * means the browser has handed the packet over, so its timing says little.
+   */
+  confirmsWrites() {
+    return Boolean(this.characteristic?.properties.write);
+  }
+
+  /**
    * Turn curtains on
    */
   async turnOn() {
