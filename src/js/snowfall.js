@@ -42,7 +42,7 @@ export default class SnowfallEffect {
     this.canvas.addEventListener("pointerdown", (event) => this.handlePlacement(event));
     this.canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
-    document.getElementById("speed").addEventListener("input", (event) => {
+    document.getElementById("speed")?.addEventListener("input", (event) => {
       document.getElementById("speed-value").textContent = `${event.target.value} ms`;
       if (this.isRunning) this.startTimer();
     });

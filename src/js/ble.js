@@ -13,6 +13,10 @@ export default class Bluetooth {
   static PACKET_TYPE_POWER = 0x02;
   static PACKET_TYPE_PRESET = 0x03;
   static PACKET_TYPE_PIXEL_UPDATE = 0xd1;
+  static PACKET_TYPE_PIXEL_BULK_UPDATE = 0xda;
+  static PIXEL_BULK_WRITE_LIST = 0x01;
+  // Same limit as the official app: 1 + 79 * 3 = 238 payload bytes
+  static MAX_PIXELS_PER_PACKET = 79;
 
   /**
    * Calculate checksum for packet payload
@@ -176,6 +180,14 @@ export default class Bluetooth {
   }
 
   /**
+   * Whether the device confirms each write. If not, a finished write only
+   * means the browser has handed the packet over, so its timing says little.
+   */
+  confirmsWrites() {
+    return Boolean(this.characteristic?.properties.write);
+  }
+
+  /**
    * Turn curtains on
    */
   async turnOn() {
@@ -315,36 +327,33 @@ export default class Bluetooth {
   }
 
   /**
-   * Build a packet that updates multiple pixels in one BLE write.
-   * The BLE MTU limits a characteristic write to 20 bytes; with 4 bytes of
-   * packet overhead (header + type + length + checksum) that leaves 16 bytes
-   * for payload, fitting up to 5 pixels (3 bytes each).
+   * Build a bulk (0xda) packet that updates multiple pixels in one BLE write.
+   * The payload is 0x01 followed by [index_high, index_low, color] per pixel.
+   * The single pixel type (0xd1) has only ever been seen carrying one pixel.
    * @param {Array<{x: number, y: number, colorByte: number}>} updates
    */
   static buildMultiPixelUpdatePacket(updates) {
-    const payload = [];
+    if (updates.length > Bluetooth.MAX_PIXELS_PER_PACKET) {
+      throw new Error(`At most ${Bluetooth.MAX_PIXELS_PER_PACKET} pixels fit in one packet`);
+    }
+    const payload = [Bluetooth.PIXEL_BULK_WRITE_LIST];
     for (const { x, y, colorByte } of updates) {
       const index = x * 20 + y;
       payload.push((index >> 8) & 0xFF, index & 0xFF, colorByte);
     }
-    const packetType = Bluetooth.PACKET_TYPE_PIXEL_UPDATE;
-    const length = payload.length;
-    const fullPayload = [packetType, length, ...payload];
+    const fullPayload = [Bluetooth.PACKET_TYPE_PIXEL_BULK_UPDATE, payload.length, ...payload];
     const checksum = Bluetooth.calculateChecksumWithHeader(fullPayload);
     return new Uint8Array([Bluetooth.HEADER, ...fullPayload, checksum]);
   }
 
   /**
-   * Send multiple pixel updates, batching up to 5 pixels per BLE packet.
+   * Send multiple pixel updates, using as few BLE packets as possible.
    * @param {Array<{x: number, y: number, colorByte: number}>} updates
    */
   async setPixels(updates) {
-    // Max 5 pixels per packet to stay within the 20-byte BLE MTU
-    const MAX_PER_PACKET = 5;
-    for (let i = 0; i < updates.length; i += MAX_PER_PACKET) {
-      const batch = updates.slice(i, i + MAX_PER_PACKET);
-      const packet = Bluetooth.buildMultiPixelUpdatePacket(batch);
-      await this.writePacket(packet);
+    for (let i = 0; i < updates.length; i += Bluetooth.MAX_PIXELS_PER_PACKET) {
+      const batch = updates.slice(i, i + Bluetooth.MAX_PIXELS_PER_PACKET);
+      await this.writePacket(Bluetooth.buildMultiPixelUpdatePacket(batch));
     }
   }
 
