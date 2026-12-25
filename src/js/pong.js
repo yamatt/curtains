@@ -1,4 +1,5 @@
 import Bluetooth from "./ble.js";
+import PixelStream from "./pixel-stream.js";
 
 // Maximum launch angle (degrees) when resetting the ball
 const MAX_INITIAL_ANGLE_DEGREES = 20;
@@ -9,6 +10,7 @@ const DEVICE_HUE_RANGE = 180;
 export default class PongGame {
   constructor() {
     this.bluetooth = new Bluetooth();
+    this.stream = new PixelStream(this.bluetooth);
 
     this.GRID_W = 20;
     this.GRID_H = 20;
@@ -31,11 +33,6 @@ export default class PongGame {
     // Canvas preview
     this.canvas = null;
     this.ctx = null;
-
-    // BLE pixel queue and state
-    this.pixelQueue = [];
-    this.isWriting = false;
-    this.prevPixels = new Map(); // "x,y" -> colorByte
   }
 
   init() {
@@ -52,6 +49,10 @@ export default class PongGame {
 
     this.resetBall();
     this.drawPreview();
+    this.stream.follow(
+      () => this.getGamePixels(),
+      (err) => this.showStatus(`BLE write error, retrying: ${err.message}`, "error")
+    );
     this.showStatus("Connect to device and tap Start to play!", "info");
   }
 
@@ -66,6 +67,7 @@ export default class PongGame {
         Math.round(relY * this.GRID_H) - Math.floor(this.PADDLE_H / 2)
       ));
       this.updatePaddleIndicator(relY);
+      if (!this.isRunning) this.drawPreview();
     };
 
     touchArea.addEventListener("touchstart", (e) => {
@@ -127,7 +129,6 @@ export default class PongGame {
     }
     document.getElementById("start-btn").disabled = false;
     document.getElementById("stop-btn").disabled = true;
-    this.pixelQueue = [];
     this.showStatus("Game stopped.", "info");
   }
 
@@ -192,10 +193,6 @@ export default class PongGame {
 
     this.moveAI();
     this.drawPreview();
-
-    if (this.bluetooth.isConnected() && this.pixelQueue.length < 30) {
-      this.queueLEDUpdate();
-    }
   }
 
   /**
@@ -300,63 +297,6 @@ export default class PongGame {
     });
   }
 
-  queueLEDUpdate() {
-    const newPixels = this.getGamePixels();
-
-    // Turn off pixels that are no longer lit
-    this.prevPixels.forEach((colorByte, key) => {
-      if (!newPixels.has(key)) {
-        const [x, y] = key.split(",").map(Number);
-        this.pixelQueue.push({ x, y, colorByte: Bluetooth.PixelColors.OFF });
-      }
-    });
-
-    // Set pixels that are new or changed
-    newPixels.forEach((colorByte, key) => {
-      if (this.prevPixels.get(key) !== colorByte) {
-        const [x, y] = key.split(",").map(Number);
-        this.pixelQueue.push({ x, y, colorByte });
-      }
-    });
-
-    this.prevPixels = newPixels;
-
-    if (!this.isWriting) {
-      this.processQueue();
-    }
-  }
-
-  async processQueue() {
-    if (this.isWriting) return;
-    this.isWriting = true;
-    while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
-      const update = this.pixelQueue.shift();
-      try {
-        await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
-      } catch (err) {
-        this.showStatus(`BLE write error: ${err.message}`, "error");
-        break;
-      }
-    }
-    this.isWriting = false;
-  }
-
-  async sendInitialFrame() {
-    if (!this.bluetooth.isConnected()) return;
-    try {
-      await this.bluetooth.clearPixels();
-    } catch (err) {
-      this.showStatus(`Failed to clear display: ${err.message}`, "error");
-    }
-    const pixels = this.getGamePixels();
-    pixels.forEach((colorByte, key) => {
-      const [x, y] = key.split(",").map(Number);
-      this.pixelQueue.push({ x, y, colorByte });
-    });
-    this.prevPixels = pixels;
-    this.processQueue();
-  }
-
   updateScore() {
     document.getElementById("player-score").textContent = this.playerScore;
     document.getElementById("ai-score").textContent = this.aiScore;
@@ -375,8 +315,9 @@ export default class PongGame {
     try {
       await this.bluetooth.connect(deviceName || "");
       this.bluetooth.setCharacteristic(charUuid);
-      await this.bluetooth.enterDrawMode();
-      await this.sendInitialFrame();
+      await this.stream.begin();
+      this.stream.clear();
+      await this.stream.show(this.getGamePixels());
       this.showStatus("Connected! Tap Start to play.", "success");
     } catch (err) {
       this.showStatus(`Connection failed: ${err.message}`, "error");
@@ -386,8 +327,7 @@ export default class PongGame {
   async handleDisconnect() {
     this.stopGame();
     this.bluetooth.disconnect();
-    this.prevPixels = new Map();
-    this.pixelQueue = [];
+    this.stream.reset();
     this.showStatus("Disconnected.", "info");
   }
 

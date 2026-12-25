@@ -1,4 +1,5 @@
 import Bluetooth from "./ble.js";
+import PixelStream from "./pixel-stream.js";
 
 const GRID_W = 20;
 const GRID_H = 20;
@@ -11,6 +12,7 @@ const SPAWN_DELAY_TICKS = 3;
 export default class SnowfallEffect {
   constructor() {
     this.bluetooth = new Bluetooth();
+    this.stream = new PixelStream(this.bluetooth);
     this.flakes = [];
     this.settled = new Set();
     this.spawnCountdown = 0;
@@ -18,9 +20,6 @@ export default class SnowfallEffect {
     this.gameLoopId = null;
     this.canvas = null;
     this.ctx = null;
-    this.pixelQueue = [];
-    this.isWriting = false;
-    this.prevPixels = new Map();
   }
 
   init() {
@@ -108,8 +107,6 @@ export default class SnowfallEffect {
     this.flakes = [];
     this.settled.clear();
     this.spawnCountdown = 0;
-    this.pixelQueue = [];
-    this.prevPixels = new Map();
     this.spawnFlakes();
     this.spawnCountdown = SPAWN_DELAY_TICKS;
     this.drawPreview();
@@ -120,8 +117,7 @@ export default class SnowfallEffect {
 
     if (this.bluetooth.isConnected()) {
       try {
-        await this.bluetooth.enterDrawMode();
-        await this.bluetooth.clearPixels();
+        await this.clearDisplay();
         this.queueLEDUpdate();
       } catch (error) {
         this.isRunning = false;
@@ -145,7 +141,6 @@ export default class SnowfallEffect {
 
     document.getElementById("start-btn").disabled = false;
     document.getElementById("stop-btn").disabled = true;
-    this.pixelQueue = [];
     this.updateFlakeCount();
     this.showStatus("Snowfall stopped. Tap Start to place flakes.", "info");
   }
@@ -280,48 +275,18 @@ export default class SnowfallEffect {
   }
 
   queueLEDUpdate() {
-    const newPixels = this.getVisiblePixels();
-
-    for (const key of this.prevPixels.keys()) {
-      if (!newPixels.has(key)) {
-        const [x, y] = key.split(",").map(Number);
-        this.enqueuePixel({ x, y, colorByte: Bluetooth.PixelColors.OFF });
-      }
-    }
-
-    for (const key of newPixels.keys()) {
-      if (!this.prevPixels.has(key)) {
-        const [x, y] = key.split(",").map(Number);
-        this.enqueuePixel({ x, y, colorByte: Bluetooth.PixelColors.WHITE });
-      }
-    }
-
-    this.prevPixels = newPixels;
-    this.processQueue();
+    this.stream.show(this.getVisiblePixels()).catch(error =>
+      this.showStatus(`BLE write error, retrying: ${error.message}`, "error"));
   }
 
-  enqueuePixel(update) {
-    const existingIndex = this.pixelQueue.findIndex(
-      pixel => pixel.x === update.x && pixel.y === update.y
-    );
-    if (existingIndex === -1) this.pixelQueue.push(update);
-    else this.pixelQueue[existingIndex] = update;
+  /** Enter draw mode after connecting */
+  async setUpDisplay() {
+    await this.stream.begin();
   }
 
-  async processQueue() {
-    if (this.isWriting) return;
-    this.isWriting = true;
-
-    try {
-      while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
-        const update = this.pixelQueue.shift();
-        await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
-      }
-    } catch (error) {
-      this.showStatus(`BLE write error: ${error.message}`, "error");
-    } finally {
-      this.isWriting = false;
-    }
+  async clearDisplay() {
+    this.stream.clear();
+    await this.stream.flush();
   }
 
   async handleConnect() {
@@ -339,11 +304,10 @@ export default class SnowfallEffect {
       await this.bluetooth.connect(deviceName || "");
       this.bluetooth.setCharacteristic(charUuid);
       stage = "Pixel draw mode setup";
-      await this.bluetooth.enterDrawMode();
-      this.prevPixels = new Map();
+      await this.setUpDisplay();
       if (this.isRunning) {
         stage = "Display clear";
-        await this.bluetooth.clearPixels();
+        await this.clearDisplay();
         this.queueLEDUpdate();
       }
       this.showStatus("Connected.", "success");
@@ -355,8 +319,7 @@ export default class SnowfallEffect {
   handleDisconnect() {
     this.stop();
     this.bluetooth.disconnect();
-    this.prevPixels = new Map();
-    this.pixelQueue = [];
+    this.stream.reset();
     this.showStatus("Disconnected.", "info");
   }
 

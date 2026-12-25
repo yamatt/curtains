@@ -10,6 +10,8 @@ const MAX_TIMEOUTS = 3;
 // A failed write is tried again this many times before it is reported
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 50;
+// 15 fps is the fastest rate tested to stay smooth
+const FRAME_MS = 1000 / 15;
 
 /**
  * Sends pixel changes to the curtains quickly without building up a backlog.
@@ -30,16 +32,20 @@ export default class PixelStream {
     this.flushing = null;
     this.pending = new Map(); // pixel index → { x, y, colorByte }
     this.clearPending = false;
+    this.shown = new Map(); // "x,y" → colorByte, as last passed to show()
     this.generation = 0; // changes when pending pixels are thrown away
     this.reset();
   }
 
   reset() {
+    this.ready = false; // set once begin() has finished
     this.discard();
+    this.shown = new Map();
     this.useMarkers = true;
     this.unmarked = 0; // writes since the last marker or confirmation
     this.markers = 0; // markers still waiting for a reply
     this.timeouts = 0;
+    this.onReply?.(); // nothing is left to wait for
     this.onReply = null;
   }
 
@@ -57,6 +63,7 @@ export default class PixelStream {
         this.useMarkers = false;
       }
     });
+    this.ready = true;
   }
 
   /** Run a function that writes to the device once other writes are done */
@@ -79,7 +86,41 @@ export default class PixelStream {
   /** Clear the whole display, replacing any changes not sent yet */
   clear() {
     this.discard();
+    this.shown = new Map();
     this.clearPending = true;
+  }
+
+  /**
+   * Make the display show exactly these pixels, sending only what has changed
+   * since the last call. If the device is behind, it skips to the latest frame.
+   * @param {Map<string, number>} pixels - "x,y" → colorByte
+   */
+  show(pixels) {
+    if (!this.ready || !this.bluetooth.isConnected()) return Promise.resolve();
+    for (const key of this.shown.keys()) {
+      if (!pixels.has(key)) this.setKey(key, Bluetooth.PixelColors.OFF);
+    }
+    for (const [key, colorByte] of pixels) {
+      if (this.shown.get(key) !== colorByte) this.setKey(key, colorByte);
+    }
+    this.shown = new Map(pixels);
+    return this.flush();
+  }
+
+  setKey(key, colorByte) {
+    const [x, y] = key.split(",").map(Number);
+    this.set(x, y, colorByte);
+  }
+
+  /**
+   * Keep the display up to date with whatever getPixels returns
+   * @param {() => Map<string, number>} getPixels
+   * @param {(error: Error) => void} onError
+   */
+  follow(getPixels, onError) {
+    setInterval(() => {
+      if (!this.busy) this.show(getPixels()).catch(onError);
+    }, FRAME_MS);
   }
 
   discard() {
