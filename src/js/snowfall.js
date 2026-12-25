@@ -7,8 +7,6 @@ const GRID_H = 20;
 // stops adding its own until some have landed.
 const MAX_FLAKES = 5;
 const SPAWN_DELAY_TICKS = 3;
-// How many recent writes the frame rate readout averages over
-const WRITE_STATS_WINDOW = 20;
 
 export default class SnowfallEffect {
   constructor() {
@@ -23,7 +21,6 @@ export default class SnowfallEffect {
     this.pixelQueue = [];
     this.isWriting = false;
     this.prevPixels = new Map();
-    this.writeStats = []; // recent writes: { start, end, pixels }
   }
 
   init() {
@@ -45,7 +42,7 @@ export default class SnowfallEffect {
     this.canvas.addEventListener("pointerdown", (event) => this.handlePlacement(event));
     this.canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
-    document.getElementById("speed").addEventListener("input", (event) => {
+    document.getElementById("speed")?.addEventListener("input", (event) => {
       document.getElementById("speed-value").textContent = `${event.target.value} ms`;
       if (this.isRunning) this.startTimer();
     });
@@ -113,7 +110,6 @@ export default class SnowfallEffect {
     this.spawnCountdown = 0;
     this.pixelQueue = [];
     this.prevPixels = new Map();
-    this.writeStats = [];
     this.spawnFlakes();
     this.spawnCountdown = SPAWN_DELAY_TICKS;
     this.drawPreview();
@@ -318,36 +314,14 @@ export default class SnowfallEffect {
 
     try {
       while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
-        const updates = this.pixelQueue.splice(0, Bluetooth.MAX_PIXELS_PER_PACKET);
-        const start = performance.now();
-        await this.bluetooth.setPixels(updates);
-        this.recordWrite(start, performance.now(), updates.length);
+        const update = this.pixelQueue.shift();
+        await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
       }
     } catch (error) {
       this.showStatus(`BLE write error: ${error.message}`, "error");
     } finally {
       this.isWriting = false;
     }
-  }
-
-  recordWrite(start, end, pixels) {
-    this.writeStats.push({ start, end, pixels });
-    if (this.writeStats.length > WRITE_STATS_WINDOW) this.writeStats.shift();
-
-    const stats = this.writeStats;
-    if (stats.length < 2) return;
-    const times = stats.map(write => write.end - write.start);
-    const average = times.reduce((sum, time) => sum + time, 0) / times.length;
-    const actualFps = (stats.length - 1) * 1000 / (end - stats[0].end);
-    const maxFps = 1000 / Math.max(average, 0.1);
-
-    document.getElementById("write-stats").textContent =
-      `${actualFps.toFixed(1)} fps now, about ${maxFps.toFixed(0)} fps possible\n` +
-      `${average.toFixed(0)} ms per write (slowest ${Math.max(...times).toFixed(0)} ms), ` +
-      `${pixels} pixels in the last one\n` +
-      (this.bluetooth.confirmsWrites()
-        ? "Curtains confirm each write"
-        : "Curtains don't confirm writes, so timings are unreliable");
   }
 
   async handleConnect() {

@@ -12,7 +12,8 @@ module.exports = {
     breakout: "./src/js/breakout-entry.js",
     tetris: "./src/js/tetris-entry.js",
     meteors: "./src/js/meteors-entry.js",
-    snowfall: "./src/js/snowfall-entry.js"
+    snowfall: "./src/js/snowfall-entry.js",
+    "snowfall-da": "./src/js/snowfall-da-entry.js"
   },
   output: {
     path: path.resolve(__dirname, "dist"),
@@ -58,6 +59,11 @@ module.exports = {
       template: "./src/html/snowfall.html",
       filename: "snowfall.html",
       chunks: ["snowfall"]
+    }),
+    new HtmlWebpackPlugin({
+      template: "./src/html/snowfall-da.html",
+      filename: "snowfall-da.html",
+      chunks: ["snowfall-da"]
     })
   ],
 };
