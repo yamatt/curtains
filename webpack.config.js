@@ -17,7 +17,8 @@ module.exports = {
   },
   output: {
     path: path.resolve(__dirname, "dist"),
-    filename: "[name].js",
+    // The hash stops browsers pairing a new page with an old cached script
+    filename: "[name].js?[contenthash]",
   },
   plugins: [
     new HtmlWebpackPlugin({ 
