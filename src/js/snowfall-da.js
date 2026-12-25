@@ -3,9 +3,6 @@ import SnowfallEffect from "./snowfall.js";
 
 // How many recent frames the frame rate readout averages over
 const STATS_WINDOW = 30;
-// Cap the loop in case the device doesn't confirm writes, as they would then
-// finish instantly and flood the BLE link
-const MIN_FRAME_MS = 10;
 const PREVIEW_FRAME_MS = 40; // frame time while not connected
 
 /**
@@ -15,9 +12,21 @@ const PREVIEW_FRAME_MS = 40; // frame time while not connected
 export default class SnowfallDaEffect extends SnowfallEffect {
   constructor() {
     super();
+    this.bluetooth.waitForConfirmation = true;
     this.loopId = 0;
     this.writing = null; // promise for the frame being written
     this.frames = []; // recent frames: { end, writeTimes, pixels }
+    this.writeCount = 0;
+    this.replyCount = 0;
+    this.lastReply = "";
+  }
+
+  init() {
+    super.init();
+    document.getElementById("max-fps").addEventListener("input", (event) => {
+      document.getElementById("max-fps-value").textContent = `${event.target.value} fps`;
+      this.frames = [];
+    });
   }
 
   async handleConnect() {
@@ -26,12 +35,40 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     if (wasRunning) this.stop();
     await this.writing;
     await super.handleConnect();
+    if (this.bluetooth.isConnected()) {
+      // Held in `writing` so that Start waits for it
+      this.writing = this.listenForReplies().finally(() => { this.writing = null; });
+      await this.writing;
+    }
     if (wasRunning && this.bluetooth.isConnected()) await this.start();
+  }
+
+  async listenForReplies() {
+    try {
+      await this.bluetooth.listen(bytes => {
+        this.replyCount++;
+        this.lastReply = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join(" ");
+        this.showReplies();
+      });
+      this.showReplies();
+    } catch (error) {
+      document.getElementById("replies").textContent =
+        `Can't listen for replies: ${error.message}`;
+    }
+  }
+
+  showReplies() {
+    document.getElementById("replies").textContent =
+      `${this.replyCount} replies to ${this.writeCount} writes` +
+      (this.lastReply ? `\nLast reply: ${this.lastReply}` : "");
   }
 
   async start() {
     await this.writing;
     this.frames = [];
+    this.writeCount = 0;
+    this.replyCount = 0;
+    this.lastReply = "";
     await super.start();
   }
 
@@ -50,7 +87,9 @@ export default class SnowfallDaEffect extends SnowfallEffect {
       const start = performance.now();
       this.tick();
       await this.writing;
-      const frameTime = this.bluetooth.isConnected() ? MIN_FRAME_MS : PREVIEW_FRAME_MS;
+      const frameTime = this.bluetooth.isConnected()
+        ? 1000 / Number(document.getElementById("max-fps").value)
+        : PREVIEW_FRAME_MS;
       const rest = frameTime - (performance.now() - start);
       if (rest > 0) await new Promise(resolve => setTimeout(resolve, rest));
     }
@@ -73,6 +112,7 @@ export default class SnowfallDaEffect extends SnowfallEffect {
         await this.bluetooth.setPixels(updates);
         writeTimes.push(performance.now() - start);
         pixels += updates.length;
+        this.writeCount++;
       }
     } catch (error) {
       this.stop();
@@ -80,6 +120,7 @@ export default class SnowfallDaEffect extends SnowfallEffect {
       return;
     }
     if (writeTimes.length > 0) this.recordFrame(writeTimes, pixels);
+    this.showReplies();
   }
 
   recordFrame(writeTimes, pixels) {
@@ -97,7 +138,7 @@ export default class SnowfallDaEffect extends SnowfallEffect {
       `${average.toFixed(0)} ms per write (slowest ${Math.max(...times).toFixed(0)} ms)\n` +
       `${pixels} pixels in the last frame\n` +
       (this.bluetooth.confirmsWrites()
-        ? "Curtains confirm each write"
-        : "Curtains don't confirm writes, so timings are unreliable");
+        ? "Waiting for the curtains to confirm each write"
+        : "Curtains can't confirm writes, so timings are unreliable");
   }
 }

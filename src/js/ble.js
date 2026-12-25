@@ -5,11 +5,15 @@ export default class Bluetooth {
     this.service = null;
     this.characteristic = null;
     this.characteristicUuid = null;
+    // Wait for the device to acknowledge each write, where it supports that.
+    // Plain writeValue may only wait for the phone to queue the packet.
+    this.waitForConfirmation = false;
   }
 
   // Packet constants
   static HEADER = 0xaa;
   static FOOTER = 0x64;
+  static NOTIFY_UUID = "49535343-1e4d-4bd9-ba61-23c647249616";
   static PACKET_TYPE_POWER = 0x02;
   static PACKET_TYPE_PRESET = 0x03;
   static PACKET_TYPE_PIXEL_UPDATE = 0xd1;
@@ -176,15 +180,37 @@ export default class Bluetooth {
     }
 
     const characteristic = await this.getCharacteristic();
-    await characteristic.writeValue(packet);
+    if (this.confirmsWrites()) await characteristic.writeValueWithResponse(packet);
+    else await characteristic.writeValue(packet);
   }
 
   /**
-   * Whether the device confirms each write. If not, a finished write only
-   * means the browser has handed the packet over, so its timing says little.
+   * Whether writes wait for the device to acknowledge them. If not, a finished
+   * write may only mean the packet was queued, so its timing says little.
    */
   confirmsWrites() {
-    return Boolean(this.characteristic?.properties.write);
+    return Boolean(
+      this.waitForConfirmation &&
+      this.characteristic?.properties.write &&
+      this.characteristic.writeValueWithResponse
+    );
+  }
+
+  /**
+   * Listen for messages from the device
+   * @param {(bytes: Uint8Array) => void} callback
+   */
+  async listen(callback) {
+    for (const service of await this.server.getPrimaryServices()) {
+      const characteristics = await service.getCharacteristics().catch(() => []);
+      const notify = characteristics.find(char => char.uuid === Bluetooth.NOTIFY_UUID);
+      if (!notify) continue;
+      notify.addEventListener("characteristicvaluechanged", ({ target: { value } }) =>
+        callback(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)));
+      await notify.startNotifications();
+      return;
+    }
+    throw new Error("Notify characteristic not found");
   }
 
   /**
