@@ -314,8 +314,8 @@ export default class SnowfallEffect {
 
     try {
       while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
-        const update = this.pixelQueue.shift();
-        await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
+        const updates = this.pixelQueue.splice(0, Bluetooth.MAX_PIXELS_PER_PACKET);
+        await this.bluetooth.setPixels(updates);
       }
     } catch (error) {
       this.showStatus(`BLE write error: ${error.message}`, "error");

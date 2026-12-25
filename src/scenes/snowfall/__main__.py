@@ -63,20 +63,20 @@ async def run_snowfall(mac_address, height):
                 # physical display has y=0 at the top, so invert y before indexing.
                 index = x * HEIGHT + (HEIGHT - 1 - y)
                 updates.append(
-                    SnowfallUpdatePacket.OFF.value + index.to_bytes(2, "big")
+                    SnowfallUpdatePacket.entry(index, SnowfallUpdatePacket.OFF.value)
                 )
 
             # Turn on LEDs that now have snowflakes
             for x, y in leds_to_turn_on:
                 index = x * HEIGHT + (HEIGHT - 1 - y)
                 updates.append(
-                    SnowfallUpdatePacket.WHITE.value + index.to_bytes(2, "big")
+                    SnowfallUpdatePacket.entry(index, SnowfallUpdatePacket.WHITE.value)
                 )
 
             # Send the update packet if there are changes
-            if updates:
-                packet = SnowfallUpdatePacket(updates)
-                await ble.write(packet)
+            for i in range(0, len(updates), SnowfallUpdatePacket.MAX_PIXELS):
+                batch = updates[i : i + SnowfallUpdatePacket.MAX_PIXELS]
+                await ble.write(SnowfallUpdatePacket(batch))
 
             # Update prev_frame for next iteration
             prev_frame = new_frame

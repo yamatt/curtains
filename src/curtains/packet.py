@@ -90,6 +90,15 @@ class TypedPacket(Packet):
         """
         super().__init__(payload)
 
+    @property
+    def checksum(self) -> int:
+        """
+        Sum of every preceding byte (header, type, length and payload) mod 256.
+        """
+        return (
+            sum(self.HEADER) + sum(self.PACKET_TYPE.value) + self.length + sum(self.payload)
+        ) % 256
+
     def to_bytes(self) -> bytes:
         """
         Convert the packet to a byte string.

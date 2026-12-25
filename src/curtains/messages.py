@@ -169,32 +169,38 @@ class PixelUpdate(PixelBase):
         return self.index.to_bytes(2, "big") + self.color.value
 
 
-class MultiPixelUpdate(PixelBase):
+class PixelBulkBase(PixelBase):
     """
-    Pack up to 5 pixel updates into a single PIXEL_UPDATE (0xd1) packet.
+    Base for bulk (0xda) packets, which update many pixels in one write.
 
-    The standard BLE MTU limits a characteristic write to 20 bytes; 4 bytes of
-    packet overhead (header + type + length + checksum) leave 16 bytes for
-    payload, fitting at most 5 pixels at 3 bytes each.  To send more than 5
-    pixels, split them across multiple packets — use ``MultiPixelUpdate.batched()``.
+    The payload is 0x01 followed by [index high, index low, colour] per pixel.
+    """
+
+    PACKET_TYPE = TypedPacket.Types.PIXEL_BULK_UPDATE
+    WRITE_LIST = b"\x01"
+    TOTAL_PIXELS = 400
+    MAX_PIXELS = 79  # same as the official app: 1 + 79 * 3 = 238 payload bytes
+
+    @staticmethod
+    def entry(index: int, color: bytes) -> bytes:
+        return index.to_bytes(2, "big") + color
+
+
+class MultiPixelUpdate(PixelBulkBase):
+    """
+    Pack up to 79 pixel updates into a single packet.
+
+    Use ``MultiPixelUpdate.batched()`` to split larger lists.
 
     Example::
 
-        # Light up three pixels at once
         packet = MultiPixelUpdate([
             (0, 0, PixelBase.Color.RED),
             (1, 0, PixelBase.Color.GREEN),
-            (2, 0, PixelBase.Color.BLUE),
         ])
-
-        # Send a larger list automatically batched into ≤5-pixel packets
-        pixels = [(x, 0, PixelBase.Color.WHITE) for x in range(10)]
-        for packet in MultiPixelUpdate.batched(pixels):
-            send(device_address, char_uuid, packet)
     """
 
-    PACKET_TYPE = TypedPacket.Types.PIXEL_UPDATE
-    MAX_PER_PACKET = 5  # floor((20 byte MTU - 4 byte overhead) / 3 bytes per pixel)
+    MAX_PER_PACKET = PixelBulkBase.MAX_PIXELS
 
     @classmethod
     def batched(cls, pixels: list):
@@ -216,27 +222,18 @@ class MultiPixelUpdate(PixelBase):
 
     @property
     def payload(self) -> bytes:
-        data = b""
-        for x, y, color in self.pixels:
-            # Column-major order: index = x * 20 + y (matches JavaScript and hardware).
-            index = x * 20 + y
-            data += index.to_bytes(2, "big") + color.value
-        return data
+        # Column-major order: index = x * 20 + y (matches JavaScript and hardware).
+        return self.WRITE_LIST + b"".join(
+            self.entry(x * 20 + y, color.value) for x, y, color in self.pixels
+        )
 
 
-class PixelFillBase(PixelBase):
-
-    UNKNOWN = b"\x01\x00\x00"
-
-    PACKET_TYPE = TypedPacket.Types.PIXEL_BULK_UPDATE
-
-    MAX_PIXELS = 77
-
+class PixelFillBase(PixelBulkBase):
     def __init__(self, colors: list) -> "PixelFillBase":
         """
         Creates a packet to fill all pixels with the same colour.
 
-        Maximum pixels in one go 78.
+        Maximum pixels in one go 79.
 
         Parameters:
             color: A `PixelBase.Color` enum value representing the color.
@@ -245,7 +242,7 @@ class PixelFillBase(PixelBase):
 
     @property
     def payload(self) -> bytes:
-        return self.UNKNOWN + bytes.join(b"", self.range)
+        return self.WRITE_LIST + b"".join(self.range)
 
 
 class PixelFillColors(PixelFillBase):
@@ -260,7 +257,7 @@ class PixelFillColors(PixelFillBase):
     @property
     def range(self) -> range:
         return [
-            (color + (i + self.offset).to_bytes(2, "big"))
+            self.entry(i + self.offset, color)
             for i, color in enumerate(self.colors)
         ]
 
@@ -277,8 +274,10 @@ class PixelFillColor(PixelFillBase):
     @property
     def range(self) -> range:
         return [
-            (self.color + (i + self.offset).to_bytes(2, "big"))
-            for i in range(self.MAX_PIXELS)
+            self.entry(i, self.color)
+            for i in range(
+                self.offset, min(self.offset + self.MAX_PIXELS, self.TOTAL_PIXELS)
+            )
         ]
 
 
@@ -293,7 +292,7 @@ class PixelFillRandomColor(PixelFillColor):
         """
         Creates a packet to fill all pixels with random hue.
 
-        Maximum pixels in one go 78.
+        Maximum pixels in one go 79.
 
         Parameters:
             offset: The starting offset (0-399).
