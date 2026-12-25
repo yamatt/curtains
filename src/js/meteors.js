@@ -1,4 +1,5 @@
 import Bluetooth from "./ble.js";
+import PixelStream from "./pixel-stream.js";
 
 const GRID_W = 20;
 const GRID_H = 20;
@@ -7,6 +8,7 @@ const SHIP_ROW = GRID_H - 1;
 export default class MeteorsGame {
   constructor() {
     this.bluetooth = new Bluetooth();
+    this.stream = new PixelStream(this.bluetooth);
 
     // Game state
     this.shipX = Math.floor(GRID_W / 2);
@@ -19,11 +21,6 @@ export default class MeteorsGame {
     // Canvas preview
     this.canvas = null;
     this.ctx = null;
-
-    // BLE queue management
-    this.pixelQueue = [];
-    this.isWriting = false;
-    this.prevPixels = new Map();
 
     // Input state
     this.movingLeft = false;
@@ -48,6 +45,10 @@ export default class MeteorsGame {
       () => this.stopGame());
 
     this.drawPreview();
+    this.stream.follow(
+      () => this.getGamePixels(),
+      (err) => this.showStatus(`BLE write error, retrying: ${err.message}`, "error")
+    );
     this.showStatus("Connect to device and tap Start to play!", "info");
   }
 
@@ -120,8 +121,6 @@ export default class MeteorsGame {
     this.score = 0;
     this.movingLeft = false;
     this.movingRight = false;
-    this.pixelQueue = [];
-    this.prevPixels = new Map();
     this.updateScore();
 
     document.getElementById("start-btn").disabled = true;
@@ -141,7 +140,6 @@ export default class MeteorsGame {
     this.movingRight = false;
     document.getElementById("start-btn").disabled = false;
     document.getElementById("stop-btn").disabled = true;
-    this.pixelQueue = [];
     this.showStatus("Game stopped.", "info");
   }
 
@@ -196,9 +194,6 @@ export default class MeteorsGame {
     }
 
     this.drawPreview();
-    if (this.bluetooth.isConnected() && this.pixelQueue.length < 30) {
-      this.queueLEDUpdate();
-    }
   }
 
   gameOver() {
@@ -273,63 +268,6 @@ export default class MeteorsGame {
     });
   }
 
-  queueLEDUpdate() {
-    const newPixels = this.getGamePixels();
-
-    // Turn off pixels no longer lit
-    this.prevPixels.forEach((colorByte, key) => {
-      if (!newPixels.has(key)) {
-        const [x, y] = key.split(",").map(Number);
-        this.pixelQueue.push({ x, y, colorByte: Bluetooth.PixelColors.OFF });
-      }
-    });
-
-    // Set pixels that are new or changed
-    newPixels.forEach((colorByte, key) => {
-      if (this.prevPixels.get(key) !== colorByte) {
-        const [x, y] = key.split(",").map(Number);
-        this.pixelQueue.push({ x, y, colorByte });
-      }
-    });
-
-    this.prevPixels = newPixels;
-
-    if (!this.isWriting) {
-      this.processQueue();
-    }
-  }
-
-  async processQueue() {
-    if (this.isWriting) return;
-    this.isWriting = true;
-    while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
-      const update = this.pixelQueue.shift();
-      try {
-        await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
-      } catch (err) {
-        this.showStatus(`BLE write error: ${err.message}`, "error");
-        break;
-      }
-    }
-    this.isWriting = false;
-  }
-
-  async sendInitialFrame() {
-    if (!this.bluetooth.isConnected()) return;
-    try {
-      await this.bluetooth.clearPixels();
-    } catch (err) {
-      this.showStatus(`Failed to clear display: ${err.message}`, "error");
-    }
-    const pixels = this.getGamePixels();
-    pixels.forEach((colorByte, key) => {
-      const [x, y] = key.split(",").map(Number);
-      this.pixelQueue.push({ x, y, colorByte });
-    });
-    this.prevPixels = pixels;
-    this.processQueue();
-  }
-
   updateScore() {
     document.getElementById("score").textContent = this.score;
   }
@@ -347,8 +285,9 @@ export default class MeteorsGame {
     try {
       await this.bluetooth.connect(deviceName || "");
       this.bluetooth.setCharacteristic(charUuid);
-      await this.bluetooth.enterDrawMode();
-      await this.sendInitialFrame();
+      await this.stream.begin();
+      this.stream.clear();
+      await this.stream.show(this.getGamePixels());
       this.showStatus("Connected! Tap Start to play.", "success");
     } catch (err) {
       this.showStatus(`Connection failed: ${err.message}`, "error");
@@ -358,8 +297,7 @@ export default class MeteorsGame {
   async handleDisconnect() {
     this.stopGame();
     this.bluetooth.disconnect();
-    this.prevPixels = new Map();
-    this.pixelQueue = [];
+    this.stream.reset();
     this.showStatus("Disconnected.", "info");
   }
 

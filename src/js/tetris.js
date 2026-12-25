@@ -1,4 +1,5 @@
 import Bluetooth from "./ble.js";
+import PixelStream from "./pixel-stream.js";
 
 // Device hue range: the LED color byte maps hue 0-360° onto 0-180
 const DEVICE_HUE_RANGE = 180;
@@ -28,6 +29,7 @@ const LINE_SCORES = [0, 100, 300, 500, 800];
 export default class TetrisGame {
   constructor() {
     this.bluetooth = new Bluetooth();
+    this.stream = new PixelStream(this.bluetooth);
 
     this.GRID_W = 20;    // LED display width in pixels
     this.GRID_H = 20;    // LED display height in pixels
@@ -52,11 +54,6 @@ export default class TetrisGame {
     // Canvas preview
     this.canvas = null;
     this.ctx = null;
-
-    // BLE pixel queue and state
-    this.pixelQueue = [];
-    this.isWriting = false;
-    this.prevPixels = new Map();
   }
 
   // ── Board helpers ─────────────────────────────────────────────────────────
@@ -232,6 +229,10 @@ export default class TetrisGame {
     });
 
     this.drawPreview();
+    this.stream.follow(
+      () => this.getGamePixels(),
+      (err) => this.showStatus(`BLE write error, retrying: ${err.message}`, "error")
+    );
     this.showStatus("Connect to device and tap Start to play!", "info");
   }
 
@@ -259,16 +260,12 @@ export default class TetrisGame {
     }
     document.getElementById("start-btn").disabled = false;
     document.getElementById("stop-btn").disabled = true;
-    this.pixelQueue = [];
     this.showStatus("Game stopped.", "info");
   }
 
   tick() {
     this.moveDown();
     this.drawPreview();
-    if (this.bluetooth.isConnected() && this.pixelQueue.length < 30) {
-      this.queueLEDUpdate();
-    }
   }
 
   // ── Rendering ─────────────────────────────────────────────────────────────
@@ -352,65 +349,6 @@ export default class TetrisGame {
     });
   }
 
-  // ── BLE pixel updates ─────────────────────────────────────────────────────
-
-  queueLEDUpdate() {
-    const newPixels = this.getGamePixels();
-
-    // Turn off pixels that are no longer lit
-    this.prevPixels.forEach((colorByte, key) => {
-      if (!newPixels.has(key)) {
-        const [x, y] = key.split(",").map(Number);
-        this.pixelQueue.push({ x, y, colorByte: Bluetooth.PixelColors.OFF });
-      }
-    });
-
-    // Set pixels that are new or changed
-    newPixels.forEach((colorByte, key) => {
-      if (this.prevPixels.get(key) !== colorByte) {
-        const [x, y] = key.split(",").map(Number);
-        this.pixelQueue.push({ x, y, colorByte });
-      }
-    });
-
-    this.prevPixels = newPixels;
-
-    if (!this.isWriting) {
-      this.processQueue();
-    }
-  }
-
-  async processQueue() {
-    if (this.isWriting) return;
-    this.isWriting = true;
-    while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
-      const update = this.pixelQueue.shift();
-      try {
-        await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
-      } catch (err) {
-        this.showStatus(`BLE write error: ${err.message}`, "error");
-        break;
-      }
-    }
-    this.isWriting = false;
-  }
-
-  async sendInitialFrame() {
-    if (!this.bluetooth.isConnected()) return;
-    try {
-      await this.bluetooth.clearPixels();
-    } catch (err) {
-      this.showStatus(`Failed to clear display: ${err.message}`, "error");
-    }
-    const pixels = this.getGamePixels();
-    pixels.forEach((colorByte, key) => {
-      const [x, y] = key.split(",").map(Number);
-      this.pixelQueue.push({ x, y, colorByte });
-    });
-    this.prevPixels = pixels;
-    this.processQueue();
-  }
-
   // ── UI helpers ────────────────────────────────────────────────────────────
 
   updateScore() {
@@ -432,8 +370,9 @@ export default class TetrisGame {
     try {
       await this.bluetooth.connect(deviceName || "");
       this.bluetooth.setCharacteristic(charUuid);
-      await this.bluetooth.enterDrawMode();
-      await this.sendInitialFrame();
+      await this.stream.begin();
+      this.stream.clear();
+      await this.stream.show(this.getGamePixels());
       this.showStatus("Connected! Tap Start to play.", "success");
     } catch (err) {
       this.showStatus(`Connection failed: ${err.message}`, "error");
@@ -443,8 +382,7 @@ export default class TetrisGame {
   async handleDisconnect() {
     this.stopGame();
     this.bluetooth.disconnect();
-    this.prevPixels = new Map();
-    this.pixelQueue = [];
+    this.stream.reset();
     this.showStatus("Disconnected.", "info");
   }
 

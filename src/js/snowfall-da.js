@@ -9,7 +9,8 @@ const MARKER_TIMEOUT_MS = 3000;
 const PREVIEW_FRAME_MS = 40; // frame time while not connected
 
 /**
- * Snowfall using bulk (0xda) pixel packets, as fast as the device accepts them.
+ * Debug page for testing how fast the device accepts pixel updates. It has its
+ * own sending code, separate from PixelStream, so that it can be tuned.
  * There is no fixed tick: each frame starts once the last one has been written.
  *
  * A confirmed write takes a slow round trip, so only every Nth write waits for
@@ -23,6 +24,8 @@ export default class SnowfallDaEffect extends SnowfallEffect {
   constructor() {
     super();
     this.bluetooth.waitForConfirmation = true;
+    this.pixelQueue = [];
+    this.prevPixels = new Map();
     this.loopId = 0;
     this.writing = null; // promise for the frame being written
     this.frames = []; // recent frames: { end, writeTimes (confirmations or marker replies), pixels }
@@ -124,10 +127,52 @@ export default class SnowfallDaEffect extends SnowfallEffect {
 
   stop() {
     this.loopId++; // end the current loop even if it is mid-sleep
-    // The preview already shows the frame being written, so let it finish
-    const pending = this.writing ? this.pixelQueue : [];
     super.stop();
-    this.pixelQueue = pending;
+  }
+
+  handleDisconnect() {
+    super.handleDisconnect();
+    this.pixelQueue = [];
+  }
+
+  async setUpDisplay() {
+    await this.bluetooth.enterDrawMode();
+  }
+
+  async clearDisplay() {
+    this.pixelQueue = [];
+    this.prevPixels = new Map();
+    await this.bluetooth.enterDrawMode();
+    await this.bluetooth.clearPixels();
+  }
+
+  queueLEDUpdate() {
+    const newPixels = this.getVisiblePixels();
+
+    for (const key of this.prevPixels.keys()) {
+      if (!newPixels.has(key)) {
+        const [x, y] = key.split(",").map(Number);
+        this.enqueuePixel({ x, y, colorByte: Bluetooth.PixelColors.OFF });
+      }
+    }
+
+    for (const key of newPixels.keys()) {
+      if (!this.prevPixels.has(key)) {
+        const [x, y] = key.split(",").map(Number);
+        this.enqueuePixel({ x, y, colorByte: Bluetooth.PixelColors.WHITE });
+      }
+    }
+
+    this.prevPixels = newPixels;
+    this.processQueue();
+  }
+
+  enqueuePixel(update) {
+    const existingIndex = this.pixelQueue.findIndex(
+      pixel => pixel.x === update.x && pixel.y === update.y
+    );
+    if (existingIndex === -1) this.pixelQueue.push(update);
+    else this.pixelQueue[existingIndex] = update;
   }
 
   startTimer() {
