@@ -3,6 +3,9 @@ import SnowfallEffect from "./snowfall.js";
 
 // How many recent frames the frame rate readout averages over
 const STATS_WINDOW = 60;
+// Marker mode: how many markers may be waiting for a reply before we pause
+const MAX_MARKERS = 2;
+const MARKER_TIMEOUT_MS = 3000;
 const PREVIEW_FRAME_MS = 40; // frame time while not connected
 
 /**
@@ -12,6 +15,9 @@ const PREVIEW_FRAME_MS = 40; // frame time while not connected
  * A confirmed write takes a slow round trip, so only every Nth write waits for
  * one. Writes arrive in order, so that confirmation covers the ones before it
  * and at most N packets are ever queued.
+ *
+ * In marker mode nothing waits for a confirmation. Every Nth write is followed
+ * by a marker command, and sending only pauses if the replies fall behind.
  */
 export default class SnowfallDaEffect extends SnowfallEffect {
   constructor() {
@@ -19,8 +25,11 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     this.bluetooth.waitForConfirmation = true;
     this.loopId = 0;
     this.writing = null; // promise for the frame being written
-    this.frames = []; // recent frames: { end, writeTimes (confirmed only), pixels }
+    this.frames = []; // recent frames: { end, writeTimes (confirmations or marker replies), pixels }
     this.unconfirmed = 0; // writes sent since the last confirmed one
+    this.markers = []; // send times of markers still waiting for a reply
+    this.markerTimes = []; // reply times since the last frame was recorded
+    this.onMarkerReply = null;
     this.writeCount = 0;
     this.replyCount = 0;
     this.lastReply = "";
@@ -31,6 +40,9 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     document.getElementById("max-fps").addEventListener("input", (event) => {
       document.getElementById("max-fps-value").textContent = `${event.target.value} fps`;
       this.frames = [];
+    });
+    document.getElementById("markers").addEventListener("change", () => {
+      this.resetProgress();
     });
     document.getElementById("batch").addEventListener("input", (event) => {
       document.getElementById("batch-value").textContent = event.target.value;
@@ -52,10 +64,39 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     if (wasRunning && this.bluetooth.isConnected()) await this.start();
   }
 
+  resetProgress() {
+    this.frames = [];
+    this.unconfirmed = 0;
+    this.markers = [];
+    this.markerTimes = [];
+  }
+
+  handleMarkerReply() {
+    if (this.markers.length === 0) return;
+    this.markerTimes.push(performance.now() - this.markers.shift());
+    this.onMarkerReply?.();
+  }
+
+  async waitForMarkers() {
+    while (this.markers.length >= MAX_MARKERS) {
+      const replied = await new Promise(resolve => {
+        const timer = setTimeout(() => resolve(false), MARKER_TIMEOUT_MS);
+        this.onMarkerReply = () => { clearTimeout(timer); resolve(true); };
+      });
+      this.onMarkerReply = null;
+      if (!replied && this.markers.length >= MAX_MARKERS) {
+        document.getElementById("markers").checked = false;
+        this.resetProgress();
+        this.showStatus("The curtains stopped replying to markers, so marker mode is off.", "error");
+      }
+    }
+  }
+
   async listenForReplies() {
     try {
       await this.bluetooth.listen(bytes => {
         this.replyCount++;
+        if (Bluetooth.isPixelCommandReply(bytes)) this.handleMarkerReply();
         this.lastReply = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join(" ");
         this.showReplies();
       });
@@ -74,7 +115,7 @@ export default class SnowfallDaEffect extends SnowfallEffect {
 
   async start() {
     await this.writing;
-    this.frames = [];
+    this.resetProgress();
     this.writeCount = 0;
     this.replyCount = 0;
     this.lastReply = "";
@@ -83,7 +124,10 @@ export default class SnowfallDaEffect extends SnowfallEffect {
 
   stop() {
     this.loopId++; // end the current loop even if it is mid-sleep
+    // The preview already shows the frame being written, so let it finish
+    const pending = this.writing ? this.pixelQueue : [];
     super.stop();
+    this.pixelQueue = pending;
   }
 
   startTimer() {
@@ -116,13 +160,21 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     let pixels = 0;
     try {
       while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
+        await this.waitForMarkers();
         const updates = this.pixelQueue.splice(0, Bluetooth.MAX_PIXELS_PER_PACKET);
+        if (updates.length === 0) break; // stopped while waiting
         const batch = Number(document.getElementById("batch").value);
-        const confirm = this.unconfirmed + 1 >= batch;
+        const useMarkers = document.getElementById("markers").checked;
+        const due = this.unconfirmed + 1 >= batch;
+        const confirm = due && !useMarkers;
         const start = performance.now();
         await this.bluetooth.setPixels(updates, confirm);
-        this.unconfirmed = confirm ? 0 : this.unconfirmed + 1;
+        this.unconfirmed = due ? 0 : this.unconfirmed + 1;
         if (confirm) writeTimes.push(performance.now() - start);
+        if (due && useMarkers) {
+          this.markers.push(performance.now());
+          await this.bluetooth.sendMarker();
+        }
         pixels += updates.length;
         this.writeCount++;
       }
@@ -131,6 +183,7 @@ export default class SnowfallDaEffect extends SnowfallEffect {
       this.showStatus(`BLE write error: ${error.message}`, "error");
       return;
     }
+    writeTimes.push(...this.markerTimes.splice(0));
     if (pixels > 0) this.recordFrame(writeTimes, pixels);
     this.showReplies();
   }
@@ -150,7 +203,9 @@ export default class SnowfallDaEffect extends SnowfallEffect {
       `${fps.toFixed(1)} fps\n` +
       `${average.toFixed(0)} ms per confirmation (slowest ${Math.max(...times).toFixed(0)} ms)\n` +
       `${pixels} pixels in the last frame\n` +
-      (this.bluetooth.confirmsWrites()
+      (document.getElementById("markers").checked
+        ? "Tracking the curtains with markers"
+        : this.bluetooth.confirmsWrites()
         ? "Waiting for the curtains to confirm"
         : "Curtains can't confirm writes, so timings are unreliable");
   }

@@ -448,6 +448,21 @@ export default class Bluetooth {
     ]);
   }
 
+  /**
+   * Whether a message is the device's reply to a pixel (0xd0) command
+   */
+  static isPixelCommandReply(bytes) {
+    return bytes[0] === Bluetooth.HEADER && bytes[1] === 0xd0;
+  }
+
+  /**
+   * Send a draw mode command purely for its reply, which shows the device has
+   * got this far. Pixel updates get no reply of their own.
+   */
+  async sendMarker() {
+    await this.writePacket(Bluetooth.buildPixelDrawPacket(), false);
+  }
+
   async clearPixels() {
     const packet = Bluetooth.buildPixelClearPacket();
     await this.writePacket(packet);
