@@ -1,8 +1,14 @@
 import Bluetooth from "./ble.js";
+import PixelStream from "./pixel-stream.js";
+
+// How often drawn pixels are sent. 15 times a second is the fastest rate tested
+// to keep up, and everything drawn in between shares a packet.
+const SEND_INTERVAL_MS = 1000 / 15;
 
 export default class DrawingCanvas {
   constructor() {
     this.bluetooth = new Bluetooth();
+    this.stream = new PixelStream(this.bluetooth);
     this.canvas = null;
     this.ctx = null;
     this.isDrawing = false;
@@ -22,10 +28,7 @@ export default class DrawingCanvas {
     this.isWhiteMode = false;
     this.isBlackMode = false;
 
-    // Buffering system for pixel updates
-    this.updateBuffer = [];
-    this.isProcessingBuffer = false;
-    this.bufferProcessInterval = null;
+    this.sendInterval = null;
   }
 
   init() {
@@ -52,8 +55,7 @@ export default class DrawingCanvas {
     }
     this.updatePointerInfo(null);
 
-    // Start buffer processing
-    this.startBufferProcessing();
+    this.startSending();
 
     this.showStatus("Ready. Connect to begin drawing.", "info");
   }
@@ -262,9 +264,7 @@ export default class DrawingCanvas {
     // Update local pixel array (column-major order for LED matrix)
     const index = x * 20 + y;
 
-    // Nothing to do if the pixel is already this colour. Worth checking: the
-    // link carries roughly 20 pixels a second, so re-sending a pixel the stylus
-    // has passed over twice costs a slot a new pixel could have used.
+    // Nothing to do if the pixel is already this colour.
     if (this.pixels[index] === colorByte) return;
 
     this.pixels[index] = colorByte;
@@ -273,9 +273,8 @@ export default class DrawingCanvas {
     this.ctx.fillStyle = this.isErasing ? "#000000" : this.getCurrentFillStyle();
     this.ctx.fillRect(x, y, 1, 1);
 
-    // Add to buffer if connected
     if (this.bluetooth.isConnected()) {
-      this.addToBuffer(x, y, colorByte);
+      this.stream.set(x, y, colorByte);
     }
   }
 
@@ -305,59 +304,20 @@ export default class DrawingCanvas {
     info.textContent = `Input: ${parts.join(" \u00b7 ")}`;
   }
 
-  addToBuffer(x, y, colorByte) {
-    // Check if this pixel is already in the buffer
-    const existingIndex = this.updateBuffer.findIndex(
-      update => update.x === x && update.y === y
-    );
-
-    if (existingIndex !== -1) {
-      // Update existing entry with new color
-      this.updateBuffer[existingIndex].colorByte = colorByte;
-    } else {
-      // Add new entry to buffer
-      this.updateBuffer.push({ x, y, colorByte });
-    }
+  startSending() {
+    this.sendInterval = setInterval(() => this.sendPending(), SEND_INTERVAL_MS);
   }
 
-  startBufferProcessing() {
-    // Process buffer every 50ms
-    this.bufferProcessInterval = setInterval(() => {
-      this.processBuffer();
-    }, 50);
-  }
-
-  stopBufferProcessing() {
-    if (this.bufferProcessInterval) {
-      clearInterval(this.bufferProcessInterval);
-      this.bufferProcessInterval = null;
-    }
-  }
-
-  async processBuffer() {
-    if (this.isProcessingBuffer || this.updateBuffer.length === 0 || !this.bluetooth.isConnected()) {
+  async sendPending() {
+    if (this.stream.busy || !this.stream.hasPending() || !this.bluetooth.isConnected()) {
       return;
     }
-
-    this.isProcessingBuffer = true;
-
     try {
-      // Take the first update from buffer
-      const update = this.updateBuffer.shift();
-
-      if (update) {
-        await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
-      }
+      await this.stream.flush();
     } catch (error) {
-      console.error("Error processing buffer:", error);
-      // On error, we've already removed the item, so we continue
-    } finally {
-      this.isProcessingBuffer = false;
-
-      // Update status if buffer has items
-      if (this.updateBuffer.length > 0) {
-        this.showStatus(`Drawing... (${this.updateBuffer.length} pixels queued)`, "info");
-      }
+      // The pixels are kept, so the next send tries them again
+      console.error("Error sending pixels:", error);
+      this.showStatus(`Error sending pixels, retrying: ${error.message}`, "error");
     }
   }
 
@@ -367,27 +327,14 @@ export default class DrawingCanvas {
       return;
     }
 
-    // Clear buffer first
-    this.updateBuffer = [];
-
     this.showStatus("Sending all pixels to device...", "info");
 
     try {
-      let sentCount = 0;
-      // Process column by column (top to bottom, then left to right)
-      for (let x = 0; x < 20; x++) {
-        for (let y = 0; y < 20; y++) {
-          const index = x * 20 + y;
-          await this.bluetooth.setPixel(x, y, this.pixels[index]);
-          sentCount++;
-
-          // Update status every 50 pixels
-          if (sentCount % 50 === 0) {
-            this.showStatus(`Sending pixels: ${sentCount}/400...`, "info");
-          }
-        }
-      }
-      this.showStatus(`Successfully sent all 400 pixels to device!`, "success");
+      this.pixels.forEach((colorByte, index) => {
+        this.stream.set(Math.floor(index / 20), index % 20, colorByte);
+      });
+      await this.stream.finish();
+      this.showStatus("Successfully sent all 400 pixels to device!", "success");
     } catch (error) {
       this.showStatus(`Error sending pixels: ${error.message}`, "error");
       console.error(error);
@@ -402,13 +349,11 @@ export default class DrawingCanvas {
     // Reset pixel array to OFF
     this.pixels.fill(0xFE);
 
-    // Clear the buffer
-    this.updateBuffer = [];
-
     // Clear the LED matrix if connected
     if (this.bluetooth.isConnected()) {
       try {
-        await this.bluetooth.clearPixels();
+        this.stream.clear();
+        await this.stream.flush();
         this.showStatus("Canvas and LED matrix cleared", "success");
       } catch (error) {
         this.showStatus(`Cleared canvas but error clearing LEDs: ${error.message}`, "error");
@@ -566,7 +511,7 @@ export default class DrawingCanvas {
 
       // Enter draw mode on the LED matrix
       this.showStatus("Connected! Entering draw mode...", "info");
-      await this.bluetooth.enterDrawMode();
+      await this.stream.begin();
 
       this.showStatus("Connected and ready! You can now draw and send to device.", "success");
     } catch (error) {
@@ -581,17 +526,10 @@ export default class DrawingCanvas {
       return;
     }
 
-    // Stop buffer processing during disconnect
-    this.stopBufferProcessing();
-
-    // Clear buffer on disconnect
-    this.updateBuffer = [];
+    this.stream.discard();
 
     this.showStatus("Disconnecting...", "info");
     this.bluetooth.disconnect();
-
-    // Restart buffer processing after disconnect
-    this.startBufferProcessing();
 
     this.showStatus("Disconnected successfully", "success");
   }

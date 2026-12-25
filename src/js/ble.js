@@ -213,8 +213,13 @@ export default class Bluetooth {
       const characteristics = await service.getCharacteristics().catch(() => []);
       const notify = characteristics.find(char => char.uuid === Bluetooth.NOTIFY_UUID);
       if (!notify) continue;
-      notify.addEventListener("characteristicvaluechanged", ({ target: { value } }) =>
-        callback(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)));
+      // Connecting twice must not deliver each message twice
+      this.stopListening?.();
+      const listener = ({ target: { value } }) =>
+        callback(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      notify.addEventListener("characteristicvaluechanged", listener);
+      this.stopListening = () =>
+        notify.removeEventListener("characteristicvaluechanged", listener);
       await notify.startNotifications();
       return;
     }
