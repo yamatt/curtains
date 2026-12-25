@@ -1,7 +1,21 @@
 import Bluetooth from "./ble.js";
+import PixelStream from "./pixel-stream.js";
 
 const GRID_W = 20;
 const GRID_H = 20;
+
+// Time per frame. 15 fps is the fastest rate tested to stay smooth.
+const FAST_FRAME_MS = 1000 / 15;
+const FRAME_MS = {
+  emergency: 500,
+  rainbow: 250,
+  arrow: 100,
+  matrix: FAST_FRAME_MS,
+  fire: FAST_FRAME_MS,
+  firework: FAST_FRAME_MS,
+};
+// How many recent frames the frame rate readout averages over
+const FRAME_RATE_WINDOW = 30;
 
 // Cyan colour byte for blue fire: device hue 90 → (90/180)*360 = 180° CSS hue
 const BLUE_FIRE_CYAN = 0x5A;
@@ -26,13 +40,13 @@ const ARROW_SHAPE = [
 const ARROW_SIZE = ARROW_SHAPE.length;
 const ARROW_X = Math.floor((GRID_W - ARROW_SIZE) / 2);
 
-// Fire tuning. Each BLE pixel write is slow, so the fire is designed so that
-// every tick changes at most FIRE_MAX_CHANGES_PER_TICK pixels: a few columns
-// grow or shrink by one row, and colours are fixed per row so the rest of the
-// column never needs re-sending.
-const FIRE_MAX_CHANGES_PER_TICK = 5;
+// Fire tuning. Each tick, up to this many columns grow or shrink by one row.
+// Colours are fixed per row so the rest of the column never needs re-sending.
+const FIRE_MAX_CHANGES_PER_TICK = 12;
 const FIRE_MIN_HEIGHT = 5;
 const FIRE_MAX_HEIGHT = GRID_H - 3;
+// Matrix: at most ~5 pixels change per drop, so a frame fits in one packet
+const MATRIX_MAX_DROPS = 14;
 // Colour bands by row from the top (the base of the flame): [lastRow, heat]
 const FIRE_BANDS = [
   [1, 1.0],   // rows 0-1   hottest
@@ -55,6 +69,7 @@ const FIREWORK_RADIUS = Math.max(...FIREWORK_RAYS.map(ray => ray[2]));
 export default class AnimationsPage {
   constructor() {
     this.bluetooth = new Bluetooth();
+    this.stream = new PixelStream(this.bluetooth);
 
     this.isRunning = false;
     this.animationLoopId = null;
@@ -69,10 +84,9 @@ export default class AnimationsPage {
     this.canvas = null;
     this.ctx = null;
 
-    // BLE queue management
-    this.pixelQueue = [];
-    this.isWriting = false;
+    // Pixels last sent to the curtains, to work out what has changed
     this.prevPixels = new Map();
+    this.frameTimes = [];
 
     // Emergency state
     this.emergencyPhase = false; // false = off, true = orange
@@ -138,25 +152,21 @@ export default class AnimationsPage {
     const selectId = ++this.selectId;
 
     if (this.bluetooth.isConnected()) {
-      // Let any pixel write that is already in flight finish first, otherwise
-      // the clear can collide with it and the old animation is left on screen
-      while (this.isWriting) {
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-      if (selectId !== this.selectId) return;
-
       // Non-emergency animations use pixel draw mode. Like the drawing page,
       // only enter draw mode when not already in it, then send the single
       // full-clear command so the previous animation doesn't show through.
       if (name !== "emergency") {
         try {
           if (!this.inDrawMode) {
-            await this.bluetooth.enterDrawMode();
+            await this.stream.exclusive(() => this.bluetooth.enterDrawMode());
             this.inDrawMode = true;
           }
-          await this.bluetooth.clearPixels();
+          this.stream.clear();
+          await this.stream.flush();
         } catch (err) {
+          this.stream.discard();
           this.showStatus(`BLE setup error: ${err.message}`, "error");
+          return;
         }
       }
       if (selectId !== this.selectId) return;
@@ -169,8 +179,8 @@ export default class AnimationsPage {
     if (this.isRunning) return;
     this.isRunning = true;
     this.tickCount = 0;
-    this.pixelQueue = [];
     this.prevPixels = new Map();
+    this.frameTimes = [];
 
     // Reset per-animation state
     this.emergencyPhase = false;
@@ -185,14 +195,8 @@ export default class AnimationsPage {
 
     document.getElementById("stop-btn").disabled = false;
 
-    let interval = 100;
-    if (this.currentAnimation === "emergency" ||
-        this.currentAnimation === "rainbow") {
-      interval = 500;
-    } else if (this.currentAnimation === "arrow") {
-      interval = 200;
-    }
-    this.animationLoopId = setInterval(() => this.tick(), interval);
+    this.animationLoopId = setInterval(
+      () => this.tick(), FRAME_MS[this.currentAnimation]);
 
     this.showStatus(`Running: ${this.getAnimationLabel()}`, "success");
     this.drawPreview();
@@ -217,13 +221,19 @@ export default class AnimationsPage {
       clearInterval(this.animationLoopId);
       this.animationLoopId = null;
     }
+    // Changes already waiting are still sent, so the curtains end up matching
+    // the preview
     document.getElementById("stop-btn").disabled = true;
-    this.pixelQueue = [];
     this.showStatus("Stopped.", "info");
   }
 
   tick() {
+    // Skip a frame rather than get ahead of the curtains
+    if (this.currentAnimation !== "emergency" &&
+        this.bluetooth.isConnected() && this.stream.busy) return;
+
     this.tickCount++;
+    this.updateFrameRate();
 
     switch (this.currentAnimation) {
       case "emergency": this.tickEmergency(); break;
@@ -239,10 +249,18 @@ export default class AnimationsPage {
     // Emergency uses the solid-colour BLE command directly; all other
     // animations use the pixel-update draw mode.
     if (this.currentAnimation !== "emergency" &&
-        this.bluetooth.isConnected() &&
-        this.pixelQueue.length < 50) {
+        this.bluetooth.isConnected()) {
       this.queueLEDUpdate();
     }
+  }
+
+  updateFrameRate() {
+    const now = performance.now();
+    this.frameTimes.push(now);
+    if (this.frameTimes.length > FRAME_RATE_WINDOW) this.frameTimes.shift();
+    if (this.frameTimes.length < 2) return;
+    const fps = (this.frameTimes.length - 1) * 1000 / (now - this.frameTimes[0]);
+    document.getElementById("frame-rate").textContent = `${fps.toFixed(1)} fps`;
   }
 
   // ─── Emergency ────────────────────────────────────────────────────────────
@@ -254,13 +272,13 @@ export default class AnimationsPage {
     this.inDrawMode = false;
 
     // setSolidColor(hue 0-360, saturation 0-1000, brightness 0-1000)
-    const promise = this.emergencyPhase
-      // Orange – hue 30°, saturation 100 % (1000), full brightness (1000)
-      ? this.bluetooth.setSolidColor(30, 1000, 1000)
-      // Off – brightness 0 turns the display black
-      : this.bluetooth.setSolidColor(30, 1000, 0);
+    // Orange – hue 30°, saturation 100 % (1000), full brightness (1000)
+    // Off – brightness 0 turns the display black
+    const brightness = this.emergencyPhase ? 1000 : 0;
 
-    promise.catch(err =>
+    this.stream.exclusive(
+      () => this.bluetooth.setSolidColor(30, 1000, brightness)
+    ).catch(err =>
       this.showStatus(`BLE error: ${err.message}`, "error")
     );
   }
@@ -292,11 +310,11 @@ export default class AnimationsPage {
     );
 
     // Randomly spawn a new drop
-    if (Math.random() < 0.3 && this.matrixDrops.length < 10) {
+    if (Math.random() < 0.25 && this.matrixDrops.length < MATRIX_MAX_DROPS) {
       this.matrixDrops.push({
         col:      Math.floor(Math.random() * GRID_W),
         headY:    0,
-        speed:    0.3 + Math.random() * 0.5,
+        speed:    0.2 + Math.random() * 0.33,
         trailLen: MATRIX_TRAIL_COLORS.length,
       });
     }
@@ -357,9 +375,6 @@ export default class AnimationsPage {
   }
 
   tickFirework() {
-    // Wait for the curtain to catch up, so the burst is never cut short
-    if (this.bluetooth.isConnected() && this.pixelQueue.length > 0) return;
-
     const fw = this.firework;
     fw.step++;
 
@@ -367,7 +382,7 @@ export default class AnimationsPage {
     if (fw.step > riseSteps + FIREWORK_RADIUS + FIREWORK_HOLD_TICKS) {
       this.firework = this.newFirework();
       // One full-clear command is much faster than turning each pixel off
-      this.pixelQueue = [{ clear: true }];
+      if (this.bluetooth.isConnected()) this.stream.clear();
       this.prevPixels = new Map();
     }
   }
@@ -566,7 +581,7 @@ export default class AnimationsPage {
     this.prevPixels.forEach((colorByte, key) => {
       if (!newPixels.has(key)) {
         const [x, y] = key.split(",").map(Number);
-        this.pixelQueue.push({ x, y, colorByte: Bluetooth.PixelColors.OFF });
+        this.stream.set(x, y, Bluetooth.PixelColors.OFF);
       }
     });
 
@@ -574,34 +589,16 @@ export default class AnimationsPage {
     newPixels.forEach((colorByte, key) => {
       if (this.prevPixels.get(key) !== colorByte) {
         const [x, y] = key.split(",").map(Number);
-        this.pixelQueue.push({ x, y, colorByte });
+        this.stream.set(x, y, colorByte);
       }
     });
 
     this.prevPixels = newPixels;
 
-    if (!this.isWriting) {
-      this.processQueue();
-    }
-  }
-
-  async processQueue() {
-    if (this.isWriting) return;
-    this.isWriting = true;
-    while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
-      const update = this.pixelQueue.shift();
-      try {
-        if (update.clear) {
-          await this.bluetooth.clearPixels();
-        } else {
-          await this.bluetooth.setPixel(update.x, update.y, update.colorByte);
-        }
-      } catch (err) {
-        this.showStatus(`BLE write error: ${err.message}`, "error");
-        break;
-      }
-    }
-    this.isWriting = false;
+    this.stream.flush().catch(err => {
+      // The changes are kept, so the next frame tries them again
+      this.showStatus(`BLE write error, retrying: ${err.message}`, "error");
+    });
   }
 
   // ─── Connection handling ──────────────────────────────────────────────────
@@ -615,13 +612,17 @@ export default class AnimationsPage {
       return;
     }
 
+    // Setup must not overlap with an animation started before connecting
+    const resume = this.isRunning ? this.currentAnimation : null;
+    this.stopAnimation();
     this.showStatus("Connecting...", "info");
     try {
       await this.bluetooth.connect(deviceName || "");
       this.bluetooth.setCharacteristic(charUuid);
-      await this.bluetooth.enterDrawMode();
+      await this.stream.begin();
       this.inDrawMode = true;
       this.showStatus("Connected! Select an animation to start.", "success");
+      if (resume) await this.selectAnimation(resume);
     } catch (err) {
       this.showStatus(`Connection failed: ${err.message}`, "error");
     }
@@ -632,7 +633,7 @@ export default class AnimationsPage {
     this.bluetooth.disconnect();
     this.inDrawMode = false;
     this.prevPixels = new Map();
-    this.pixelQueue = [];
+    this.stream.discard();
     this.showStatus("Disconnected.", "info");
   }
 
