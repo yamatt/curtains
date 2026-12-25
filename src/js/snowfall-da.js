@@ -2,12 +2,16 @@ import Bluetooth from "./ble.js";
 import SnowfallEffect from "./snowfall.js";
 
 // How many recent frames the frame rate readout averages over
-const STATS_WINDOW = 30;
+const STATS_WINDOW = 60;
 const PREVIEW_FRAME_MS = 40; // frame time while not connected
 
 /**
  * Snowfall using bulk (0xda) pixel packets, as fast as the device accepts them.
  * There is no fixed tick: each frame starts once the last one has been written.
+ *
+ * A confirmed write takes a slow round trip, so only every Nth write waits for
+ * one. Writes arrive in order, so that confirmation covers the ones before it
+ * and at most N packets are ever queued.
  */
 export default class SnowfallDaEffect extends SnowfallEffect {
   constructor() {
@@ -15,7 +19,8 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     this.bluetooth.waitForConfirmation = true;
     this.loopId = 0;
     this.writing = null; // promise for the frame being written
-    this.frames = []; // recent frames: { end, writeTimes, pixels }
+    this.frames = []; // recent frames: { end, writeTimes (confirmed only), pixels }
+    this.unconfirmed = 0; // writes sent since the last confirmed one
     this.writeCount = 0;
     this.replyCount = 0;
     this.lastReply = "";
@@ -25,6 +30,10 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     super.init();
     document.getElementById("max-fps").addEventListener("input", (event) => {
       document.getElementById("max-fps-value").textContent = `${event.target.value} fps`;
+      this.frames = [];
+    });
+    document.getElementById("batch").addEventListener("input", (event) => {
+      document.getElementById("batch-value").textContent = event.target.value;
       this.frames = [];
     });
   }
@@ -108,9 +117,12 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     try {
       while (this.pixelQueue.length > 0 && this.bluetooth.isConnected()) {
         const updates = this.pixelQueue.splice(0, Bluetooth.MAX_PIXELS_PER_PACKET);
+        const batch = Number(document.getElementById("batch").value);
+        const confirm = this.unconfirmed + 1 >= batch;
         const start = performance.now();
-        await this.bluetooth.setPixels(updates);
-        writeTimes.push(performance.now() - start);
+        await this.bluetooth.setPixels(updates, confirm);
+        this.unconfirmed = confirm ? 0 : this.unconfirmed + 1;
+        if (confirm) writeTimes.push(performance.now() - start);
         pixels += updates.length;
         this.writeCount++;
       }
@@ -119,7 +131,7 @@ export default class SnowfallDaEffect extends SnowfallEffect {
       this.showStatus(`BLE write error: ${error.message}`, "error");
       return;
     }
-    if (writeTimes.length > 0) this.recordFrame(writeTimes, pixels);
+    if (pixels > 0) this.recordFrame(writeTimes, pixels);
     this.showReplies();
   }
 
@@ -131,14 +143,15 @@ export default class SnowfallDaEffect extends SnowfallEffect {
     const elapsed = this.frames.at(-1).end - this.frames[0].end;
     const fps = (this.frames.length - 1) * 1000 / elapsed;
     const times = this.frames.flatMap(frame => frame.writeTimes);
+    if (times.length === 0) return;
     const average = times.reduce((sum, time) => sum + time, 0) / times.length;
 
     document.getElementById("write-stats").textContent =
       `${fps.toFixed(1)} fps\n` +
-      `${average.toFixed(0)} ms per write (slowest ${Math.max(...times).toFixed(0)} ms)\n` +
+      `${average.toFixed(0)} ms per confirmation (slowest ${Math.max(...times).toFixed(0)} ms)\n` +
       `${pixels} pixels in the last frame\n` +
       (this.bluetooth.confirmsWrites()
-        ? "Waiting for the curtains to confirm each write"
+        ? "Waiting for the curtains to confirm"
         : "Curtains can't confirm writes, so timings are unreliable");
   }
 }

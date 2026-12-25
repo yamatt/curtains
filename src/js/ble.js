@@ -169,8 +169,11 @@ export default class Bluetooth {
 
   /**
    * Write packet to characteristic
+   * @param {Uint8Array} packet
+   * @param {boolean} [confirm] - false sends without waiting for the device,
+   *   even if waitForConfirmation is set
    */
-  async writePacket(packet) {
+  async writePacket(packet, confirm = true) {
     if (!this.server || !this.server.connected) {
       throw new Error("Not connected to device");
     }
@@ -180,8 +183,13 @@ export default class Bluetooth {
     }
 
     const characteristic = await this.getCharacteristic();
-    if (this.confirmsWrites()) await characteristic.writeValueWithResponse(packet);
-    else await characteristic.writeValue(packet);
+    if (!confirm && characteristic.properties.writeWithoutResponse) {
+      await characteristic.writeValueWithoutResponse(packet);
+    } else if (this.confirmsWrites()) {
+      await characteristic.writeValueWithResponse(packet);
+    } else {
+      await characteristic.writeValue(packet);
+    }
   }
 
   /**
@@ -375,11 +383,12 @@ export default class Bluetooth {
   /**
    * Send multiple pixel updates, using as few BLE packets as possible.
    * @param {Array<{x: number, y: number, colorByte: number}>} updates
+   * @param {boolean} [confirm] - see writePacket
    */
-  async setPixels(updates) {
+  async setPixels(updates, confirm = true) {
     for (let i = 0; i < updates.length; i += Bluetooth.MAX_PIXELS_PER_PACKET) {
       const batch = updates.slice(i, i + Bluetooth.MAX_PIXELS_PER_PACKET);
-      await this.writePacket(Bluetooth.buildMultiPixelUpdatePacket(batch));
+      await this.writePacket(Bluetooth.buildMultiPixelUpdatePacket(batch), confirm);
     }
   }
 
