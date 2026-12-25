@@ -160,7 +160,8 @@
         color: #888;
       }
 
-      #write-stats {
+      #write-stats,
+      #replies {
         font-family: monospace;
         color: #888;
         white-space: pre-line;
@@ -197,11 +198,14 @@
 
     <fieldset>
       <legend>❄️ Snowfall Controls</legend>
+      <label for="max-fps">Frame rate limit: <span id="max-fps-value">60 fps</span></label>
+      <input type="range" id="max-fps" min="1" max="60" value="60" />
       <div class="button-row">
         <button id="start-btn">▶ Start</button>
         <button id="stop-btn" disabled>⏹ Stop</button>
       </div>
       <div id="write-stats">Frame rate appears here once connected and started.</div>
+      <div id="replies"></div>
     </fieldset>
   </body>
 </html>
